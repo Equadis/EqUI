@@ -1,0 +1,127 @@
+diff --git a/SCRIPTS.md b/SCRIPTS.md
+index ca4b560..e5f9e63 100644
+--- a/SCRIPTS.md
++++ b/SCRIPTS.md
+@@ -38,6 +38,7 @@ For custom events, see [EVENTS.md](EVENTS.md). For installation, configuration,
+   - [Unit Data and Lookup](#unit-data-and-lookup)
+     - [GetUnitData](#getunitdataunittoken-copy)
+     - [GetUnitField](#getunitfieldunittoken-fieldname-copy)
++    - [GetUnitDistance](#getunitdistanceunittoken)
+     - [GetUnitGUID](#getunitguidunittoken)
+     - [SetMouseoverUnit](#setmouseoverunitunittoken)
+     - [GetRaidTargets](#getraidtargets)
+@@ -829,6 +830,21 @@ end
+ 
+ #### Unit Data and Lookup
+ 
++##### GetUnitDistance(unitToken)
++Returns the exact three-dimensional ranged-combat distance in yards from the
++player to a loaded unit. The value is the center-to-center distance minus both
++units' combat reach, clamped to zero. Hostile units are supported.
++
++**Parameters:**
++- `unitToken` (string): A standard unit token such as `"target"`, or a GUID string
++
++**Returns:**
++- Distance in yards, or nil if either unit is unavailable in the object manager
++
++```lua
++local yards = GetUnitDistance("target")
++```
++
+ ##### GetUnitData(unitToken, [copy])
+ Returns a Lua table reference containing all unit fields for the specified unit. This provides access to low-level unit data like health, mana, stats, auras, resistances, and more.
+ 
+diff --git a/nampower/main.cpp b/nampower/main.cpp
+index 47f96c3..3192950 100644
+--- a/nampower/main.cpp
++++ b/nampower/main.cpp
+@@ -2017,6 +2017,9 @@ namespace Nampower {
+         char getUnitField[] = "GetUnitField";
+         RegisterLuaFunction(getUnitField, reinterpret_cast<uintptr_t *>(Script_GetUnitField));
+ 
++        char getUnitDistance[] = "GetUnitDistance";
++        RegisterLuaFunction(getUnitDistance, reinterpret_cast<uintptr_t *>(Script_GetUnitDistance));
++
+         char getSpellModifiers[] = "GetSpellModifiers";
+         RegisterLuaFunction(getSpellModifiers, reinterpret_cast<uintptr_t *>(Script_GetSpellModifiers));
+ 
+diff --git a/nampower/unit_scripts.cpp b/nampower/unit_scripts.cpp
+index 5b58c1a..df25aaa 100644
+--- a/nampower/unit_scripts.cpp
++++ b/nampower/unit_scripts.cpp
+@@ -10,6 +10,7 @@
+ #include "unit_fields.hpp"
+ #include <algorithm>
+ #include <cctype>
++#include <cmath>
+ #include <cstdlib>
+ #include <cstring>
+ #include <string>
+@@ -42,6 +43,54 @@ namespace Nampower {
+         return 1;
+     }
+ 
++    uint32_t Script_GetUnitDistance(uintptr_t *luaState) {
++        luaState = GetLuaStatePtr();
++
++        if (!lua_isstring(luaState, 1)) {
++            lua_error(luaState,
++                      "Usage: GetUnitDistance(unitToken) - unitToken can be 'target', 'pet', etc., or a GUID string");
++            return 0;
++        }
++
++        const uint64_t targetGuid = GetUnitGuidFromString(lua_tostring(luaState, 1));
++        const uint64_t playerGuid = game::ClntObjMgrGetActivePlayerGuid();
++        if (targetGuid == 0 || playerGuid == 0) {
++            lua_pushnil(luaState);
++            return 1;
++        }
++
++        auto *targetUnit = game::GetObjectPtr(targetGuid);
++        auto *playerUnit = game::GetObjectPtr(playerGuid);
++        if (!targetUnit || !playerUnit) {
++            lua_pushnil(luaState);
++            return 1;
++        }
++
++        auto *targetFields = *reinterpret_cast<game::UnitFields **>(targetUnit + 68);
++        auto *playerFields = *reinterpret_cast<game::UnitFields **>(playerUnit + 68);
++        if (!targetFields || !playerFields) {
++            lua_pushnil(luaState);
++            return 1;
++        }
++
++        const auto targetPosition = game::UnitGetPosition(targetUnit);
++        const auto playerPosition = game::UnitGetPosition(playerUnit);
++        const float dx = targetPosition.x - playerPosition.x;
++        const float dy = targetPosition.y - playerPosition.y;
++        const float dz = targetPosition.z - playerPosition.z;
++        const float centerDistance = std::sqrt(dx * dx + dy * dy + dz * dz);
++
++        // Match the distance used for ranged combat: the gap between the two
++        // units' combat-reach boundaries rather than center-to-center distance.
++        const float targetReach = targetFields->combatReach > 0.0f ? targetFields->combatReach : 0.0f;
++        const float playerReach = playerFields->combatReach > 0.0f ? playerFields->combatReach : 0.0f;
++        const float boundaryDistance = centerDistance - targetReach - playerReach;
++        const float rangedDistance = boundaryDistance > 0.0f ? boundaryDistance : 0.0f;
++
++        lua_pushnumber(luaState, rangedDistance);
++        return 1;
++    }
++
+     uint32_t Script_GetUnitData(uintptr_t *luaState) {
+         luaState = GetLuaStatePtr(); // pcall leads to corrupted lua state pointer on added scripts, not sure why
+ 
+diff --git a/nampower/unit_scripts.hpp b/nampower/unit_scripts.hpp
+index 6361b3f..7f7f989 100644
+--- a/nampower/unit_scripts.hpp
++++ b/nampower/unit_scripts.hpp
+@@ -11,6 +11,7 @@ namespace Nampower {
+     uint32_t Script_GetRaidTargets(uintptr_t *luaState);
+     uint32_t Script_GetUnitData(uintptr_t *luaState);
+     uint32_t Script_GetUnitField(uintptr_t *luaState);
++    uint32_t Script_GetUnitDistance(uintptr_t *luaState);
+     uint32_t Script_SetMouseoverUnit(uintptr_t *luaState);
+     uint32_t Script_SetLocalRaidTargetIndex(uintptr_t *luaState);
+     uint32_t Script_SetRaidTargetHook(hadesmem::PatchDetourBase *detour, uintptr_t *luaState);

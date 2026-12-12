@@ -1,0 +1,64 @@
+## Interface: 11200
+## Title: EqUI
+## Notes: Unit frames, nameplates, action bars, buffs, tooltip, character panel and the shared settings framework (successor to Equadis' Classic Overhaul).
+## Version: 1.0.0
+## Author: Equadis
+## X-License: GPL-3.0-or-later
+## SavedVariables: EqUIDB, EquadisClassicOverhaulDB
+## OptionalDeps: pfUI, EquipCompare, EQCompare
+
+# foundation
+core.lua
+capabilities.lua
+config.lua
+starterprofile.lua
+profilecodes.lua
+
+# the vendor price table lives in EqDB and is read when needed, not at load
+pricing.lua
+
+# rendering and placement
+render.lua
+skin.lua
+layout.lua
+
+# cross-cutting edit mode and the alignment grid, above the modules it unlocks
+editmode.lua
+
+# driver
+hud.lua
+
+# chat commands. Above the modules because the chat page offers its action list
+# as a dropdown, which has to exist by the time that page is declared.
+commands.lua
+
+# bar modules
+modules\power.lua
+modules\combopoints.lua
+modules\health.lua
+modules\druidmana.lua
+
+# feature modules
+modules\parser.lua
+modules\casts.lua
+libs\debuffdurations.lua
+libs\buffdurations.lua
+modules\auras.lua
+modules\actionbars.lua
+modules\buffframes.lua
+modules\partyframes.lua
+modules\raidframes.lua
+modules\nameplates.lua
+modules\chat.lua
+modules\characterpanel.lua
+modules\unitframes.lua
+modules\tooltip.lua
+
+# interface
+options.lua
+setup.lua
+
+profiler.lua
+slash.lua
+
+selftest.lua
