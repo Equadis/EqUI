@@ -2529,8 +2529,26 @@ function M:FrameNumericTextStrings(bar, primary)
     return out
 end
 
-function M:SuppressAuxBarTexts(bar, primary)
+--[[ **Finding the strings is the expensive part, and the strings do not change.**
+
+     Discovery walks the client's whole unit frame -- a table for every region
+     and child -- and it ran on every value update of every bar: eleven kilobytes
+     a call, several bars, several times a second. That is most of what this
+     addon allocated, and every byte of it waited for the next collection. The
+     strings it finds are the client's own, made once at load, and what keeps
+     them hidden is `ReassertAuxBarTexts` every frame, not this. So a bar is
+     searched once in ten seconds, or at once when asked (`force`). ]]--
+function M:SuppressAuxBarTexts(bar, primary, force)
     if not bar then return 0 end
+    local now = GetTime()
+    self.auxScanAt = self.auxScanAt or {}
+    local at = self.auxScanAt[bar]
+    if not force and at and now - at < 10 and self.auxScanPrimary and self.auxScanPrimary[bar] == primary then
+        return 0
+    end
+    self.auxScanAt[bar] = now
+    self.auxScanPrimary = self.auxScanPrimary or {}
+    self.auxScanPrimary[bar] = primary
 
     self.auxBarTextOriginal = self.auxBarTextOriginal or {}
     self.auxBarTextByBar = self.auxBarTextByBar or {}
@@ -5214,6 +5232,33 @@ end
 
 --[==[ The client's copy, kept off screen. Hidden rather than left alone: two
      target-of-target frames is worse than either one of them. ]==]
+-- the compact art's path, joined once: it was joined again on every restyle
+function M:CompactArtPath()
+    local path = self.compactArtPath
+    if not path then
+        path = legacyRoot() .. "Textures\\compactUI-TargetingFrame"
+        self.compactArtPath = path
+    end
+    return path
+end
+
+-- One client piece kept hidden. Called for each piece on every pass, so it
+-- builds nothing: the table of pieces this replaced was made fresh each time.
+function M:HidePiece(id, piece)
+    piece:Hide()
+    if not piece.ecoHidden then
+        piece.ecoHidden = true
+
+        local shown = piece.Show
+        piece.Show = function(self)
+            if EqUI.modules.unitframes:OwnsSmall(id) then
+                return
+            end
+            return shown(self)
+        end
+    end
+end
+
 function M:HideClientSmallFrame(id)
     local spec = SMALL_FRAMES[id]
     if not spec then return false end
@@ -5223,29 +5268,15 @@ function M:HideClientSmallFrame(id)
 
     --[[ The frame and any piece of it that might have been taken elsewhere.
          See `parts` on the spec for why the second half is not redundant. ]]--
-    local hide = { frame }
-
-    for i = 1, table.getn(spec.parts or {}) do
-        local part = getglobal(spec.parts[i])
-        if part and part.Hide then table.insert(hide, part) end
-    end
-
     --[[ And they stay hidden. `TargetofTarget_Update` shows them again every
          time the unit changes, which is the same hook DragonflightUI fights. ]]--
-    for i = 1, table.getn(hide) do
-        local piece = hide[i]
-        piece:Hide()
+    self:HidePiece(id, frame)
 
-        if not piece.ecoHidden then
-            piece.ecoHidden = true
-
-            local shown = piece.Show
-            piece.Show = function(self)
-                if EqUI.modules.unitframes:OwnsSmall(id) then
-                    return
-                end
-                return shown(self)
-            end
+    local parts = spec.parts
+    if parts then
+        for i = 1, table.getn(parts) do
+            local part = getglobal(parts[i])
+            if part and part.Hide then self:HidePiece(id, part) end
         end
     end
 
@@ -5313,7 +5344,7 @@ function M:StyleSmallFrame(id)
         f.power:SetStatusBarColor(0.3, 0.3, 0.4, 1)
 
         local shade = self:DarkShade()
-        f.art:SetTexture(legacyRoot() .. "Textures\\compactUI-TargetingFrame")
+        f.art:SetTexture(self:CompactArtPath())
         f.art:SetVertexColor(shade, shade, shade)
 
         return true
@@ -5323,7 +5354,7 @@ function M:StyleSmallFrame(id)
 
     --[[ The compact art, which is what these are sized for. Asking for the
          full-size art here would draw a divider where no bar ends. ]]--
-    f.art:SetTexture(legacyRoot() .. "Textures\\compactUI-TargetingFrame")
+    f.art:SetTexture(self:CompactArtPath())
 
     --[[ **Tinted for dark mode like every other frame this module draws.**
 
