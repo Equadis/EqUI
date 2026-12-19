@@ -54,6 +54,83 @@ OB.auraSeen = {}
 
 OB.auraLengths = {}
 
+--[==[ **Which of them the player put there.**
+
+     Unit name -> spell name -> when this character last cast it. The target
+     frame reads it to draw the player's own debuffs leftmost. Filed by name for
+     the reason every other table here is: the combat log only ever names a
+     unit. Fed by `UNIT_CASTEVENT` (exact: the caster's GUID) and, where the
+     client sends none, by the player's own periodic damage lines. ]==]
+OB.auraMine = {}
+
+function OB.MarkMine(unit, spell)
+    if not unit or not spell or spell == "" then return false end
+
+    spell = OB.StripStacks(spell)
+
+    OB.auraMine = OB.auraMine or {}
+
+    --[[ Bounded: a name is added for every unit this character ever hit, and
+         nothing else would ever remove a mob that simply walked off. ]]--
+    OB.auraMineCount = OB.auraMineCount or 0
+
+    if not OB.auraMine[unit] then
+        if OB.auraMineCount > 300 then
+            OB.auraMine = {}
+            OB.auraMineCount = 0
+        end
+        OB.auraMine[unit] = {}
+        OB.auraMineCount = OB.auraMineCount + 1
+    end
+
+    OB.auraMine[unit][spell] = GetTime()
+    return true
+end
+
+function OB.IsMine(unit, spell)
+    if not unit or not spell then return false end
+    return (OB.auraMine and OB.auraMine[unit] and OB.auraMine[unit][spell])
+            and true or false
+end
+
+--[[ **Stack counts, in the same store, under the same key.**
+
+     Unit name -> spell name -> how many. Kept beside `auras` rather than inside
+     it for the reason `auraLengths` is: every reader of `auras` expects a
+     number. Nameplates and the target frame both read the store, so a count
+     recorded here is a count both of them can draw and neither can disagree
+     about. ]]--
+OB.auraStacks = {}
+
+--[[ **"Sunder Armor (3)" is Sunder Armor.**
+
+     The combat log announces a stacking debuff with its count written into the
+     spell's name. Taken literally that is a different key from "Sunder Armor",
+     so every stack was a *new* aura beside the old one, with its own timer --
+     which is exactly "a refresh starts a new timer instead of updating the
+     one that is there". The count is peeled off and returned on its own. ]]--
+function OB.StripStacks(spell)
+    if type(spell) ~= "string" then return spell, nil end
+
+    local _, _, name, count = string.find(spell, "^(.-)%s*%((%d+)%)$")
+    if name and name ~= "" then return name, tonumber(count) end
+
+    return spell, nil
+end
+
+function OB.AuraStacks(unit, spell)
+    if not unit or not spell then return nil end
+    local count = OB.auraStacks[unit] and OB.auraStacks[unit][spell]
+    if count and count > 1 then return count end
+    return nil
+end
+
+local function setStacks(unit, spell, count)
+    if not count then return end
+    OB.auraStacks[unit] = OB.auraStacks[unit] or {}
+    OB.auraStacks[unit][spell] = count
+end
+
 --[==[ **Some debuffs are as long as the combo points that paid for them.**
 
      Reported as: Blind works, Cheap Shot works, Kidney Shot shows nothing. That
@@ -265,8 +342,12 @@ function OB.AuraDebug(what, unit, spell, note)
     return true
 end
 
-function OB.AddAura(unit, spell, texture)
+function OB.AddAura(unit, spell, texture, stacks)
     if not unit or not spell then return false end
+
+    local bare, counted = OB.StripStacks(spell)
+    spell = bare
+    stacks = stacks or counted
 
     OB.auras[unit] = OB.auras[unit] or {}
     OB.auraSeen[unit] = OB.auraSeen[unit] or {}
@@ -329,6 +410,19 @@ function OB.AddAura(unit, spell, texture)
 
     OB.auras[unit][spell] = now
     OB.auraSeen[unit][spell] = now
+
+    --[[ **An application replaces everything about the last one.** The length
+         bought by combo points or rank belongs to the cast that landed it; a
+         refresh with no length of its own used to inherit the old cast's, so an
+         8 second Rupture followed by a 10 second one counted down from the
+         wrong total. Cleared here, then set below if this application knows. ]]--
+    if OB.auraLengths[unit] then OB.auraLengths[unit][spell] = nil end
+
+    if stacks then
+        setStacks(unit, spell, stacks)
+    elseif not already then
+        setStacks(unit, spell, 1)
+    end
 
     OB.AuraDebug(already and "refreshed" or "applied", unit, spell,
             already and ("was due at " .. string.format("%.1f",
@@ -455,8 +549,13 @@ function OB.DebuffChainDebug()
             .. tostring(frames and frames:Config().auraTimers))
 end
 
-function OB.NoteAura(unit, spell, texture)
+function OB.NoteAura(unit, spell, texture, stacks)
     if not unit or not spell then return false end
+
+    local bare, counted = OB.StripStacks(spell)
+    spell = bare
+    stacks = tonumber(stacks) or counted
+    if stacks and stacks < 1 then stacks = nil end
 
     if OB.auras[unit] and OB.auras[unit][spell] then
         --[[ Already ticking. The icon is still learned, because an icon this
@@ -484,6 +583,23 @@ function OB.NoteAura(unit, spell, texture)
              running. Both are better than blank. A duration must be known for
              any of this to mean anything; without one there is no "run out" to
              detect and nothing changes. ]==]
+        --[[ **A stack going up is an application.** Sunder Armor 2 -> 3 renews
+             the whole debuff, and a scan sees it only as a bigger number. The
+             count dropping is not -- that is a charge being used -- and only
+             updates what is drawn. ]]--
+        local before = OB.auraStacks[unit] and OB.auraStacks[unit][spell]
+        if stacks then
+            setStacks(unit, spell, stacks)
+
+            if before and stacks > before then
+                OB.auras[unit][spell] = GetTime()
+                OB.auraSeen[unit][spell] = GetTime()
+                if OB.auraLengths[unit] then OB.auraLengths[unit][spell] = nil end
+                OB.AuraDebug("refreshed", unit, spell, "stack " .. before .. " -> " .. stacks)
+                return true
+            end
+        end
+
         local duration = OB.AuraDuration(unit, spell)
 
         if duration and duration > 0
@@ -502,18 +618,22 @@ function OB.NoteAura(unit, spell, texture)
         return false
     end
 
-    return OB.AddAura(unit, spell, texture)
+    return OB.AddAura(unit, spell, texture, stacks)
 end
 
 function OB.RemoveAura(unit, spell)
     if not unit or not spell then return end
+    spell = OB.StripStacks(spell)
     if not OB.auras[unit] then return end
+
+    if OB.auraStacks[unit] then OB.auraStacks[unit][spell] = nil end
 
     OB.AuraDebug("faded", unit, spell)
 
     OB.auras[unit][spell] = nil
     if OB.auraSeen[unit] then OB.auraSeen[unit][spell] = nil end
     if OB.auraLengths[unit] then OB.auraLengths[unit][spell] = nil end
+    if OB.auraMine and OB.auraMine[unit] then OB.auraMine[unit][spell] = nil end
 end
 
 --[==[ **Everything about a unit, dropped at once -- because it died.**
@@ -543,7 +663,7 @@ end
 function OB.ForgetUnitAuras(unit)
     if not unit then return false end
 
-    local had = (OB.auras[unit] or OB.auraSeen[unit] or OB.auraLengths[unit])
+    local had = (OB.auras[unit] or OB.auraSeen[unit] or OB.auraLengths[unit] or OB.auraStacks[unit])
             and true or false
 
     if had then OB.AuraDebug("forgotten", unit, "(all)", "it died") end
@@ -551,6 +671,8 @@ function OB.ForgetUnitAuras(unit)
     OB.auras[unit] = nil
     OB.auraSeen[unit] = nil
     OB.auraLengths[unit] = nil
+    OB.auraStacks[unit] = nil
+    if OB.auraMine then OB.auraMine[unit] = nil end
 
     return had
 end
@@ -827,11 +949,15 @@ function OB.AuraList(unit, limit)
         if now - lastSeen > STALE then
             OB.auras[unit][spell] = nil
             if OB.auraSeen[unit] then OB.auraSeen[unit][spell] = nil end
+            if OB.auraStacks[unit] then OB.auraStacks[unit][spell] = nil end
+            if OB.auraMine and OB.auraMine[unit] then OB.auraMine[unit][spell] = nil end
         else
             table.insert(out, {
                 spell = spell,
                 seen = seen,
+                stacks = OB.AuraStacks(unit, spell) or 0,
                 icon = OB.auraIcons and OB.auraIcons[spell],
+                mine = OB.IsMine(unit, spell),
             })
         end
     end
@@ -873,9 +999,10 @@ function M:ScanTarget()
 
     local found = 0
     local tip = OB.ScanTooltip()
+    local present, unnamed = {}, false
 
     for i = 1, 16 do
-        local texture = UnitDebuff("target", i)
+        local texture, stacks = UnitDebuff("target", i)
         if not texture then break end
 
         --[[ The name, out of the tooltip the client fills in for that slot. A
@@ -901,10 +1028,31 @@ function M:ScanTarget()
              moved onto it; this one -- the scanner the header is describing --
              was left behind, which is why the timers still sat still. ]==]
         if spell and spell ~= "" then
-            OB.NoteAura(unit, spell, texture)
+            spell = OB.StripStacks(spell)
+            OB.NoteAura(unit, spell, texture, stacks)
+            present[spell] = true
             found = found + 1
+        else
+            unnamed = true
         end
     end
+
+    --[[ **A debuff that is no longer on the target is gone, however it went.**
+         Fades are announced and dispels, cleanses and a mob shaking one off are
+         not, so a dispelled curse sat on the plate and the frame until its
+         timer ran out. The target is the one unit read exactly, so what the
+         last scan found and this one did not has left. Skipped when any slot
+         could not be named: an aura missed is not an aura removed. ]]--
+    self.scanned = self.scanned or {}
+    local before = self.scanned[unit]
+
+    if before and not unnamed then
+        for spell in pairs(before) do
+            if not present[spell] then OB.RemoveAura(unit, spell) end
+        end
+    end
+
+    self.scanned[unit] = (not unnamed) and present or nil
 
     return found
 end
@@ -924,6 +1072,20 @@ function M:ReadAuraLine(text)
     return nil
 end
 
+--[==[ **A damage-over-time tick that is the player's own**, which is the one
+     line that names whose debuff it is: "%s suffers %d %s damage from your %s."
+     Used where the client sends no `UNIT_CASTEVENT`. Returns the unit and the
+     spell, or nothing. ]==]
+function M:ReadOwnTickLine(text)
+    if not text then return nil end
+    if not PERIODICAURADAMAGESELFOTHER then return nil end
+
+    local unit, _, _, spell = OB.ParseLine(text, PERIODICAURADAMAGESELFOTHER)
+    if unit and spell then return unit, spell end
+
+    return nil
+end
+
 --[[ And one falling off, which is announced the other way round: the spell is
      named first and the unit second. Getting that backwards files every fade
      under a unit called "Rend". ]]--
@@ -937,12 +1099,62 @@ function M:ReadFadeLine(text)
     return nil
 end
 
+local function guidOf(unit)
+    if type(UnitGUID) ~= "function" then return nil end
+    local ok, guid = pcall(UnitGUID, unit)
+    if ok then return guid end
+    return nil
+end
+
+function M:OnPlayerCast(casterGuid, targetGuid, kind, spellId)
+    if kind ~= "CAST" then return false end
+    if not casterGuid or not targetGuid or targetGuid == "" then return false end
+
+    local me = guidOf("player")
+    if not me or casterGuid ~= me then return false end
+
+    if type(SpellInfo) ~= "function" then return false end
+    local ok, spell = pcall(SpellInfo, spellId)
+    if not ok or not spell or spell == "" then return false end
+
+    local unit
+    if type(UnitName) == "function" then
+        --[[ The current target is asked by its token, which is always right;
+             any other unit by its GUID, which SuperWoW answers as a token. ]]--
+        local asked = (targetGuid == guidOf("target")) and "target" or targetGuid
+        local ok2, name = pcall(UnitName, asked)
+        if ok2 and name and name ~= "" then unit = name end
+    end
+
+    if not unit then return false end
+
+    OB.MarkMine(unit, spell)
+
+    --[[ Restart only what is visibly on the current target: that is the one
+         unit read exactly, so "it is there and this is a recast" is a fact and
+         not a guess. A cast that was resisted still reads as a recast -- the
+         client says the cast finished, not that it landed -- which can only
+         ever make a timer one cast generous, and the next scan corrects a
+         debuff that is not really there. ]]--
+    if targetGuid == guidOf("target") and self.scanned
+            and self.scanned[unit] and self.scanned[unit][spell] then
+        OB.AddAura(unit, spell)
+    end
+
+    return true
+end
+
 local EVENTS = {
     "CHAT_MSG_SPELL_PERIODIC_HOSTILEPLAYER_DAMAGE",
     "CHAT_MSG_SPELL_PERIODIC_CREATURE_DAMAGE",
     "CHAT_MSG_SPELL_AURA_GONE_OTHER",
     "PLAYER_TARGET_CHANGED",
     "UNIT_AURA",
+
+    --[==[ **The player's own casts, for two things**: which debuffs are theirs
+         (the target frame sorts those leftmost) and the exact moment one was
+         recast. Registering an event a client never sends costs nothing. ]==]
+    "UNIT_CASTEVENT",
 
     --[[ Watched here rather than in the combo point module, because that one
          can be switched off and this is not about drawing them: it is the only
@@ -983,6 +1195,9 @@ M.frame:SetScript("OnEvent", function()
         OB.auras = {}
         OB.auraSeen = {}
         OB.auraLengths = {}
+        OB.auraStacks = {}
+        OB.auraMine = {}
+        OB.auraMineCount = 0
         OB.spellRanks = {}
         return
     end
@@ -1006,6 +1221,26 @@ M.frame:SetScript("OnEvent", function()
     if event == "PLAYER_TARGET_CHANGED"
             or (event == "UNIT_AURA" and arg1 == "target") then
         M:ScanTarget()
+
+        --[[ The client has just rewritten the target's buttons, so the order
+             the unit frame gave them is gone. Repaint on the very next frame
+             rather than the next quarter second. ]]--
+        local frames = OB.modules and OB.modules.unitframes
+        if frames then frames.nextAuraTimers = nil end
+        return
+    end
+
+    --[==[ **The player's own cast, from the client itself.**
+
+         `UNIT_CASTEVENT(casterGUID, targetGUID, type, spellId, castTime)`. Only
+         the player's finished casts matter here. The spell is filed as theirs
+         on that target, and -- if it is already on the target frame's unit and
+         was seen there by the last scan -- the clock restarts at once. Without
+         that a recast depended entirely on the combat log announcing the
+         refresh, and a short debuff (a six second one is recast every five)
+         ran to nought and blinked out until the next scan noticed it again. ]==]
+    if event == "UNIT_CASTEVENT" then
+        M:OnPlayerCast(arg1, arg2, arg3, arg4)
         return
     end
 
@@ -1021,6 +1256,14 @@ M.frame:SetScript("OnEvent", function()
     if DEATH_EVENT[event] then
         local dead = OB.ReadDeathLine(arg1)
         if dead then OB.ForgetUnitAuras(dead) end
+        return
+    end
+
+    --[[ The player's own tick says whose the debuff is. It is not an
+         application, so it never reaches `AddAura`. ]]--
+    local ownUnit, ownSpell = M:ReadOwnTickLine(arg1)
+    if ownUnit then
+        OB.MarkMine(ownUnit, ownSpell)
         return
     end
 

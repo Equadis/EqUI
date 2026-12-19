@@ -558,6 +558,23 @@ coreHandlers.PLAYER_ENTERING_WORLD = function()
     OB.inStealth = OB.IsStealthed()
     OB.Refresh(true)
 
+    --[==[ **Once more, after the client has finished arranging its own frames.**
+
+         Reported: the layout is wrong at login although the right profile is
+         active, and choosing the same profile again in the dropdown fixes it.
+         The saved profile is identical either way -- the data is read correctly
+         -- so what differs is *when it was applied*. The client keeps laying out
+         its own frames after this event (watched-reputation bar, bonus bars,
+         `UIParent_ManageFramePositions`), and anything placed against them at
+         this moment is placed against a layout that is about to move.
+
+         Choosing a profile runs the whole apply again, a few seconds in. This
+         does the same, once per login: unbind, rebind, restyle. One pass only
+         -- a loading screen later in the session is not a login. ]==]
+    if not OB.lateRefreshDone and not OB.lateRefreshAt then
+        OB.lateRefreshAt = GetTime() + 3
+    end
+
     --[[ Said here rather than at VARIABLES_LOADED: every addon has finished
          loading by now, so `IsAddOnLoaded` gives a complete answer. ]]--
     if OB.WarnConflicts then OB.WarnConflicts() end
@@ -633,6 +650,15 @@ OB.hud:SetScript("OnUpdate", function()
     if not OB.profile then return end
 
     local now = GetTime()
+
+    if OB.lateRefreshAt and now >= OB.lateRefreshAt then
+        OB.lateRefreshAt = nil
+        OB.lateRefreshDone = true
+        OB.lateRefreshes = (OB.lateRefreshes or 0) + 1
+        if OB.ForgetLooks then OB.ForgetLooks() end
+        OB.BindSlots()
+        OB.Refresh(true)
+    end
 
     OB.UpdateDrag()
 

@@ -188,8 +188,6 @@ OB.starterProfile = {
             ["autoAcceptRevive"] = true,
             ["confirmDestroy"] = true,
             ["dismount"] = true,
-            ["questAll"] = true,
-            ["questHaste"] = true,
         },
         ["roster"] = {
             ["scan"] = true,

@@ -262,6 +262,14 @@ end
      the server has sent nothing, the honest answer is that you have to go and
      talk to a battlemaster, not a blank frame you are left to interpret. ]==]
 function OB.ToggleBattlegrounds()
+    --[[ The server's own Battleground Finder is the minimap button's menu: the
+         client ships `ShowTWBGQueueMenu` for it, and that is what a click on the
+         button calls. It is tried first, because it needs no battlemaster. ]]--
+    if type(ShowTWBGQueueMenu) == "function" then
+        ShowTWBGQueueMenu()
+        return true
+    end
+
     local frame = getglobal("BattlefieldFrame")
 
     if not frame then
@@ -387,6 +395,7 @@ local SHIPPED = {
 
     --[[ No binding exists for this one. See `OB.ToggleBattlegrounds`. ]]--
     { "lfbg", "@battlegrounds" },
+    { "bg", "@battlegrounds" },
 }
 
 --[[ **`SlashCmdList` is flat and first come wins.**

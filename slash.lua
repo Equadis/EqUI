@@ -713,6 +713,62 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
         return
     end
 
+    --[==[ **Everything that would take a click where the mouse is.**
+
+         `/eq mouse` with the pointer resting on a button that will not click:
+         every visible frame that takes the mouse and covers the pointer, top
+         first, with its strata and level. The one in front is the one eating
+         the click. ]==]
+    if cmd == "mouse" then
+        if type(EnumerateFrames) ~= "function" or type(GetCursorPosition) ~= "function" then
+            Say("this client cannot list frames.")
+            return
+        end
+
+        local x, y = GetCursorPosition()
+        local order = { WORLD = 0, BACKGROUND = 1, LOW = 2, MEDIUM = 3, HIGH = 4,
+                        DIALOG = 5, FULLSCREEN = 6, FULLSCREEN_DIALOG = 7, TOOLTIP = 8 }
+        local found = {}
+        local frame = EnumerateFrames()
+
+        while frame do
+            if frame.IsVisible and frame:IsVisible() and frame.IsMouseEnabled
+                    and frame:IsMouseEnabled() and frame.GetLeft and frame:GetLeft() then
+                local scale = frame:GetEffectiveScale()
+                local cx, cy = x / scale, y / scale
+                if cx >= frame:GetLeft() and cx <= frame:GetRight()
+                        and cy >= frame:GetBottom() and cy <= frame:GetTop() then
+                    local name = frame:GetName()
+                    if not name then
+                        local parent = frame:GetParent()
+                        name = "(" .. tostring(parent and parent:GetName()) .. " child)"
+                    end
+                    table.insert(found, {
+                        name = name,
+                        strata = frame:GetFrameStrata(),
+                        level = frame:GetFrameLevel(),
+                        w = math.floor(frame:GetWidth() * scale + 0.5),
+                        h = math.floor(frame:GetHeight() * scale + 0.5),
+                    })
+                end
+            end
+            frame = EnumerateFrames(frame)
+        end
+
+        table.sort(found, function(a, b)
+            local sa, sb = order[a.strata] or 0, order[b.strata] or 0
+            if sa ~= sb then return sa > sb end
+            return a.level > b.level
+        end)
+
+        Say(table.getn(found) .. " frames take a click here, front first:")
+        for i = 1, math.min(table.getn(found), 8) do
+            local f = found[i]
+            Say(i .. ". " .. f.name .. "  " .. f.strata .. " " .. f.level .. "  " .. f.w .. "x" .. f.h)
+        end
+        return
+    end
+
     --[[ What each bar was asked for, what shape that works out to, and where
          the buttons actually went -- which is three different things that a
          screenshot of a wrong-looking bar cannot tell apart. ]]--

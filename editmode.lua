@@ -343,10 +343,133 @@ function OB.MovableOutline(entry)
         end
     end)
 
+    --[[ **Right click: move it a pixel at a time.** The drag gets a frame close;
+         this gets it exact. See `OB.ShowNudge`. ]]--
+    outline:SetScript("OnMouseUp", function()
+        if arg1 == "RightButton" and this.eqEcoTarget then
+            OB.ShowNudge(this.eqEcoTarget, entry.label)
+        end
+    end)
+
     outline:Hide()
 
     entry.outline = outline
     return outline
+end
+
+-- ---------------------------------------------------------------------------
+-- the pixel nudge
+-- ---------------------------------------------------------------------------
+
+--[[ **One screen pixel, in UI units.** The client lays the UI out in a 768-high
+     space whatever the monitor is, so a unit is not a pixel; the resolution
+     says how many of one there are to the other. ]]--
+function OB.PixelSize()
+    local height = GetScreenHeight and GetScreenHeight() or 768
+    local _, _, _, tall = string.find(GetCVar and GetCVar("gxResolution") or "", "(%d+)x(%d+)")
+    tall = tonumber(tall)
+    if tall and tall > 0 then return height / tall end
+    return 1
+end
+
+--[[ Move `frame` by whole screen pixels and let its own `OnDragStop` record the
+     result, the same hand-over a drag makes. Offsets are in the frame's own
+     scale, so a bar at 0.8 is divided back out. ]]--
+function OB.NudgeFrame(frame, dx, dy)
+    if not frame or not frame.GetPoint or not frame:GetPoint(1) then return false end
+
+    local point, relative, relativePoint, x, y = frame:GetPoint(1)
+    local scale = 1
+    if frame.GetEffectiveScale and UIParent and UIParent.GetEffectiveScale then
+        local parentScale = UIParent:GetEffectiveScale()
+        if parentScale and parentScale > 0 then
+            scale = frame:GetEffectiveScale() / parentScale
+        end
+    end
+    if scale <= 0 then scale = 1 end
+
+    local unit = OB.PixelSize() / scale
+    frame:ClearAllPoints()
+    frame:SetPoint(point, relative, relativePoint, (x or 0) + dx * unit, (y or 0) + dy * unit)
+
+    local stop = frame.GetScript and frame:GetScript("OnDragStop")
+    if stop then
+        local previous = this
+        this = frame
+        pcall(stop)
+        this = previous
+    end
+
+    return true
+end
+
+local nudge
+
+function OB.ShowNudge(frame, label)
+    if not frame then return false end
+
+    if not nudge then
+        nudge = CreateFrame("Frame", "EqUINudge", UIParent)
+        nudge:SetWidth(150)
+        nudge:SetHeight(118)
+        nudge:SetPoint("CENTER", UIParent, "CENTER", 0, 200)
+        nudge:SetFrameStrata("FULLSCREEN_DIALOG")
+        nudge:SetBackdrop({
+            bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 12,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        nudge:SetBackdropColor(0, 0, 0, 0.9)
+        nudge:EnableMouse(true)
+        nudge:SetMovable(true)
+        nudge:RegisterForDrag("LeftButton")
+        nudge:SetScript("OnDragStart", function() this:StartMoving() end)
+        nudge:SetScript("OnDragStop", function() this:StopMovingOrSizing() end)
+
+        nudge.title = nudge:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        nudge.title:SetPoint("TOP", nudge, "TOP", 0, -8)
+
+        nudge.hint = nudge:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        nudge.hint:SetPoint("BOTTOM", nudge, "BOTTOM", 0, 8)
+        nudge.hint:SetText("Shift = 10 px. Arrow keys work.")
+
+        local function Arrow(text, dx, dy, x, y)
+            local b = CreateFrame("Button", nil, nudge, "UIPanelButtonTemplate")
+            b:SetWidth(30)
+            b:SetHeight(24)
+            b:SetPoint("CENTER", nudge, "CENTER", x, y)
+            b:SetText(text)
+            b:SetScript("OnClick", function()
+                local step = IsShiftKeyDown() and 10 or 1
+                OB.NudgeFrame(nudge.target, dx * step, dy * step)
+            end)
+            return b
+        end
+        Arrow("^", 0, 1, 0, 22)
+        Arrow("v", 0, -1, 0, -10)
+        Arrow("<", -1, 0, -34, 6)
+        Arrow(">", 1, 0, 34, 6)
+
+        local close = CreateFrame("Button", nil, nudge, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", nudge, "TOPRIGHT", 2, 2)
+
+        nudge:EnableKeyboard(true)
+        nudge:SetScript("OnKeyDown", function()
+            local step = IsShiftKeyDown() and 10 or 1
+            if arg1 == "UP" then OB.NudgeFrame(this.target, 0, step)
+            elseif arg1 == "DOWN" then OB.NudgeFrame(this.target, 0, -step)
+            elseif arg1 == "LEFT" then OB.NudgeFrame(this.target, -step, 0)
+            elseif arg1 == "RIGHT" then OB.NudgeFrame(this.target, step, 0)
+            elseif arg1 == "ESCAPE" then this:Hide() end
+        end)
+        nudge:Hide()
+    end
+
+    nudge.target = frame
+    nudge.title:SetText(label or "Frame")
+    nudge:Show()
+    return true
 end
 
 --[[ Show or hide every outline at once, which is what the toggle actually
@@ -359,6 +482,7 @@ local INACTIVE_OUTLINE_ALPHA = 0.4
 
 function OB.ShowOutlines(on)
     local kept = {}
+    if not on and nudge then nudge:Hide() end
 
     for i = 1, table.getn(OB.movables) do
         local entry = OB.movables[i]
@@ -473,7 +597,7 @@ end
      the answer to something you just did and edit mode is a state you are
      already in. Dismissing it hands the panel back to edit mode if edit mode is
      still on, and hides it otherwise. ]==]
-local EDIT_HELP = "Drag anything outlined. "
+local EDIT_HELP = "Drag anything outlined; right-click it to nudge by pixels. "
         .. "Ctrl+Shift+Alt, or |cff69ccf0/eqedit|r, to finish."
 
 function OB.EditPanel()

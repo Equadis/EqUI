@@ -127,9 +127,23 @@ end
 
 local function definePoints(o)
     o.points = {}
-    o.ClearAllPoints = function(self) self.points = {}; self.fills = nil end
+    --[[ Anchors are pooled: the real client's widgets allocate no Lua memory when
+         moved, and a stub that built a table per call made every allocation
+         measurement here mostly noise from the stub itself. ]]--
+    o.ClearAllPoints = function(self)
+        local points = self.points
+        for i = table.getn(points), 1, -1 do points[i] = nil end
+        self.fills = nil
+    end
     o.SetPoint = function(self, point, rel, relPoint, x, y)
-        table.insert(self.points, { point, rel, relPoint, x, y })
+        local points = self.points
+        local n = table.getn(points) + 1
+        local pool = self.pointPool
+        if not pool then pool = {}; self.pointPool = pool end
+        local entry = pool[n]
+        if not entry then entry = {}; pool[n] = entry end
+        entry[1], entry[2], entry[3], entry[4], entry[5] = point, rel, relPoint, x, y
+        points[n] = entry
     end
     o.GetNumPoints = function(self) return table.getn(self.points) end
 
@@ -375,8 +389,13 @@ local function newTexture(parent, layer)
         if not self.vertex then return 1, 1, 1, 1 end
         return self.vertex[1], self.vertex[2], self.vertex[3], self.vertex[4]
     end
-    t.SetTexCoord = function(self, ...)
-        self.texcoord = { ... }
+    --[[ Filled in place: the real client keeps no Lua table per call, and a
+         fresh one here was ten kilobytes per thousand calls of pure stub. The
+         table is replaced only when the coordinate count changes. ]]--
+    t.SetTexCoord = function(self, a1, a2, a3, a4, a5, a6, a7, a8)
+        local tc = self.texcoord
+        if not tc then tc = {}; self.texcoord = tc end
+        tc[1], tc[2], tc[3], tc[4], tc[5], tc[6], tc[7], tc[8] = a1, a2, a3, a4, a5, a6, a7, a8
     end
 
     --[==[ **And it answers what it was given.**
@@ -2053,9 +2072,23 @@ function ClearTarget()
         PlaySound("INTERFACESOUND_LOSTTARGETUNIT")
     end
 
+    --[[ The client remembers the target you cleared as the "last" one, which
+         is what `TargetLastTarget` hands back -- even when you cleared it on
+         purpose. ]]--
+    if Stub.target then Stub.lastTarget = Stub.target end
+
     Stub.player.hasTarget = false
     Stub.target = nil
     return true
+end
+
+function TargetLastTarget()
+    if Stub.lastTarget then
+        local back = Stub.lastTarget
+        if Stub.target then Stub.lastTarget = Stub.target end
+        Stub.player.hasTarget = true
+        Stub.target = back
+    end
 end
 function GetComboPoints() return Stub.player.combo end
 
@@ -4449,6 +4482,7 @@ Stub.targetable = {}
 
 function TargetByName(name, exact)
     if Stub.targetable[name] then
+        if Stub.target then Stub.lastTarget = Stub.target end
         Stub.player.hasTarget = true
         Stub.target = Stub.targetable[name]
 
@@ -5256,6 +5290,21 @@ Stub.quest = { title = "", completable = true, choices = 0 }
 Stub.questCalls = {}
 
 function GetTitleText() return Stub.quest.title end
+function GetQuestMoneyToGet() return Stub.quest.money or 0 end
+
+--[[ The quest log, as far as a hand-in needs it: title, completion and whether
+     there are objectives. ]]--
+Stub.questLog = {}
+function GetNumQuestLogEntries() return table.getn(Stub.questLog) end
+function GetQuestLogTitle(i)
+    local q = Stub.questLog[i]
+    if not q then return nil end
+    return q.title, 60, nil, nil, nil, q.complete
+end
+function GetNumQuestLeaderBoards(i)
+    local q = Stub.questLog[i]
+    return q and q.objectives or 0
+end
 function IsQuestCompletable() return Stub.quest.completable end
 function GetNumQuestChoices() return Stub.quest.choices or 0 end
 
@@ -6141,6 +6190,81 @@ MerchantRepairItemButton:SetPoint("RIGHT", MerchantRepairAllButton, "LEFT", -2, 
      left the junk button sitting on the buyback tab. ]==]
 function MerchantFrame_Update()
     return true
+end
+
+--[==[ **What the vendor sells, and the client's own way of buying it.**
+
+     Each entry is `{ name, price, bundle, stock }`; stock nil is unlimited.
+     `BuyMerchantItem`'s second argument counts purchases, not items, as the
+     client's `MerchantItemButton_OnLoad` shows. `Stub.merchantDrops` is a server
+     that ignores the request. ]==]
+Stub.merchant = {}
+Stub.bought = {}
+Stub.merchantDrops = false
+
+function GetMerchantItemInfo(i)
+    local m = Stub.merchant[i]
+    if not m then return nil end
+    return m.name, "icon", m.price, m.bundle or 1, m.stock or -1, 1
+end
+
+function GetMerchantItemLink(i)
+    local m = Stub.merchant[i]
+    return m and Stub.ItemLink(m.name, 1) or nil
+end
+
+function GetMerchantItemMaxStack(i)
+    local m = Stub.merchant[i]
+    local known = m and Stub.items[Stub.ItemId(m.name)]
+    return known and known.maxStack or 1
+end
+
+function BuyMerchantItem(i, count)
+    count = count or 1
+    local m = Stub.merchant[i]
+    table.insert(Stub.bought, { index = i, count = count })
+    if not m or Stub.merchantDrops then return end
+
+    local left = count * (m.bundle or 1)
+    local max = GetMerchantItemMaxStack(i)
+    Stub.money = Stub.money - count * m.price
+    if m.stock then m.stock = m.stock - left end
+
+    for bag = 0, 4 do
+        local b = Stub.bags[bag]
+        for slot = 1, b and GetContainerNumSlots(bag) or 0 do
+            local here = b[slot]
+            if left > 0 and (not here or here.name == m.name) then
+                local have = here and (here.count or 1) or 0
+                local add = math.min(left, max - have)
+                if add > 0 then
+                    b[slot] = { name = m.name, quality = 1, count = have + add }
+                    left = left - add
+                end
+            end
+        end
+    end
+end
+
+--[[ The split box, as far as anything outside it can see. ]]--
+Stub.split = nil
+
+function OpenStackSplitFrame(maxStack, parent, anchor, anchorTo, minSplit)
+    Stub.split = { max = maxStack, parent = parent, min = minSplit or 1 }
+end
+
+--[[ The client's merchant click, cut to the paths an addon can change. ]]--
+function MerchantItemButton_OnClick(button, ignoreModifiers)
+    if IsShiftKeyDown() and not ignoreModifiers then
+        local max = GetMerchantItemMaxStack(this:GetID())
+        if max > 1 then
+            OpenStackSplitFrame(max, this, "BOTTOMLEFT", "TOPLEFT")
+        else
+            BuyMerchantItem(this:GetID())
+        end
+    else
+        BuyMerchantItem(this:GetID())
+    end
 end
 
 --[[ Item-slot art, drawn at the button's own size. ECO reads this off the
@@ -7057,6 +7181,14 @@ end
 function TargetUnit(unit)
     noteUnitAction("TargetUnit", unit)
     Stub.targeted = unit
+
+    --[[ A unit a test has put in `Stub.unitTargets` really becomes the target. ]]--
+    local found = Stub.unitTargets and Stub.unitTargets[unit]
+    if found then
+        if Stub.target then Stub.lastTarget = Stub.target end
+        Stub.player.hasTarget = true
+        Stub.target = found
+    end
 end
 
 function SpellTargetUnit(unit)

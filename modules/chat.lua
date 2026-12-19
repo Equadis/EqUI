@@ -960,14 +960,18 @@ OB.RegisterModule({
              than merely exist was drawing the replayed lines *darker*: history
              you can read and never mistake for something that just arrived.
 
-             **Off by default, and deliberately.** This is the one setting in
+             **On by default since 2026-12-18**, at Ollie's request: chat that
+             vanishes on every /reload was the bigger annoyance. It was off, and
+             deliberately, for this reason, which still stands as the reason to
+             be able to turn it off. This is the one setting in
              the addon that writes what people say to disk. Everything else here
              rearranges pixels; this keeps a copy of your conversations in a
              SavedVariables file that anybody with the machine can read. That is
              a reasonable thing to want and an unreasonable thing to turn on for
              somebody without asking, which is the same line the edit box
              history draws when it refuses to persist what you typed. ]]--
-        history = false,
+        history = true,
+        historyMigrated = false,
 
         --[[ **Never say a macro directive out loud.** 1.12 has no
              `#showtooltip`, so the client says any line it cannot run. See

@@ -718,6 +718,7 @@ OB.debuffDurations =
   ['Shadow Vulnerability']={[0]=15.0,},
   ['Shadow Weakness']={[0]=45.0,},
   ['Shadow Word: Pain']={[0]=18.0,},
+  ['Shadow of Death']={[0]=6.0,},
   ['Shadow of Ebonroc']={[0]=8.0,},
   ['Shadowburn']={[0]=5.0,},
   ['Shadowstalker Slash']={[0]=5.0,},

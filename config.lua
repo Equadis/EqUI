@@ -2138,18 +2138,6 @@ function OB.LoadConfig()
     db.prices = db.prices or {}
     OB.prices = db.prices
 
-    --[[ **Quests you have said to hand in without reading.**
-
-         Account-wide, and this one is not a close call: the quests people
-         remember are repeatables -- the Alterac Valley turn-ins, the daily
-         hand-ins -- and those are done on every character that has them. A list
-         that started empty on each alt would be the wrong shape entirely.
-
-         Keyed by title, which is what the client gives at every point in the
-         conversation. There is no quest id in 1.12's quest frame API. ]]--
-    db.quests = db.quests or {}
-    OB.quests = db.quests
-
     --[[ **How long a spell takes to cast**, learned rather than shipped.
 
          1.12 announces that a mob has begun casting and says nothing about how
@@ -2485,46 +2473,6 @@ function OB.PrintRosterReport()
 
     SayScan(seen .. " players known: " .. classed .. " with a class, "
             .. leveled .. " with a level, " .. noted .. " with a note.")
-end
-
---[[ The remembered quests, which are the one account-wide list built entirely by
-     accident -- every entry is a Control-click somebody made while looking at a
-     quest, rather than something typed deliberately.
-
-     That is exactly why it needs printing. A list nobody can see and nobody
-     remembers building is a list that eventually hands in a quest they wanted to
-     read. ]]--
-function OB.PrintQuestList()
-    local titles = {}
-
-    for title, saved in pairs(OB.quests or {}) do
-        local what = ""
-        if saved.accept and saved.complete then what = " (accept and hand in)"
-        elseif saved.accept then what = " (accept)"
-        elseif saved.complete then what = " (hand in)" end
-
-        table.insert(titles, title .. what)
-    end
-
-    if table.getn(titles) == 0 then
-        SayQol("no quests are remembered.")
-        return
-    end
-
-    table.sort(titles)
-    SayQol(table.getn(titles) .. " quests remembered:")
-
-    for i = 1, table.getn(titles) do OB.Raw("  " .. titles[i]) end
-end
-
-function OB.ForgetQuests()
-    local seen = 0
-    for _ in pairs(OB.quests or {}) do seen = seen + 1 end
-
-    EqUIDB.quests = {}
-    OB.quests = EqUIDB.quests
-
-    SayQol("forgot " .. seen .. " quest" .. (seen == 1 and "" or "s") .. ".")
 end
 
 --[[ And the way to say it when they do mean it. ]]--

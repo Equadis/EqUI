@@ -350,6 +350,14 @@ local function boot(class, powerType, opts)
 
     Stub.FireEvent("VARIABLES_LOADED")
     Stub.FireEvent("PLAYER_ENTERING_WORLD")
+
+    --[[ The once-a-login late re-apply (see `hud.lua`) replaces module state
+         three seconds in, which would pull the rug from any test that holds a
+         module across a long run of ticks. Off unless a test asks for it. ]]--
+    if not opts.lateRefresh then
+        EqUI.lateRefreshAt, EqUI.lateRefreshDone = nil, true
+    end
+
     Stub.Tick(0.05, 3)
 
     if Stub.EndAddonLoad then Stub.EndAddonLoad() end
@@ -9130,12 +9138,14 @@ OB.BindSlots()
      seen, and what made it work rather than merely exist was drawing the
      replayed lines *darker*: history you can read and never mistake for
      something that just arrived. ]]--
-eq(cfg.history, false, "history is off by default")
+eq(cfg.history, true, "history is on by default")
 
 --[[ Off means off. This is the one setting in the addon that writes what people
      say to disk, and a feature that quietly kept a copy of somebody's
      conversations because it seemed useful would be the wrong call however
      useful it is. ]]--
+cfg.history = false
+chat:ForgetHistory()
 chat:RecordHistory(1, "a line nobody asked to keep", 1, 1, 1)
 GLOBAL_store = chat:HistoryStore()
 check(GLOBAL_store ~= nil, "there is somewhere to keep it")
@@ -12321,8 +12331,11 @@ eq(qol:Mounted(), true, "still mounted with another buff in front of it")
 
 --[[ Off by default, and off means the cast goes out untouched -- which is
      exactly what happens today, refusal and all. ]]--
-eq(cfg.dismount, false, "dismounting to cast is off")
-eq(qol:ShouldDismount(nil), false, "so nothing dismounts you")
+eq(cfg.dismount, true, "dismounting to cast is on by default")
+eq(qol:ShouldDismount(nil), true, "so a cast takes you off the mount")
+cfg.dismount = false
+eq(qol:ShouldDismount(nil), false, "and switched off, nothing dismounts you")
+cfg.dismount = true
 
 cfg.dismount = true
 eq(qol:ShouldDismount(nil), true, "with it on, a cast gets you off first")
@@ -12346,6 +12359,14 @@ eq(Stub.player.buffs[1], "Interface\\Icons\\Spell_Holy_PowerWordShield",
         "and it is the right one")
 
 eq(qol:Dismount(), false, "dismounting when you are not mounted does nothing")
+
+--[[ **An attack gets you off the mount as well as a cast.** The client refuses a
+     swing while mounted, so `/attack`, `/startattack` and any macro running
+     `AttackTarget` did nothing until the second press. ]]--
+table.insert(Stub.player.buffs, 1, MOUNT)
+eq(qol:Mounted(), true, "mounted again")
+AttackTarget()
+eq(qol:Mounted(), false, "an attack command gets you off the mount first")
 
 --[[ **The fallback, which exists because of a hole this addon already found.**
 
@@ -12442,6 +12463,83 @@ eq(qol:Mounted(), false, "leaving you on foot")
 cfg.dismount = false
 Stub.tooltips["buff1"] = nil
 Stub.player.buffs = {}
+
+--[[ A refused right-click on a world object: dismount, then click again for the
+     player once the mount is gone. Independent of the cast switch. ]]--
+do
+    local oldGet, oldVisible = GameTooltip.GetGameObject, GameTooltip.IsVisible
+    local oldInteract = InteractUnit
+    local hovered, clicks = "Battered Chest", 0
+    GameTooltip.GetGameObject = function() if hovered then return hovered, 1 end end
+    GameTooltip.IsVisible = function() return true end
+    InteractUnit = function(unit) if unit == "mouseover" then clicks = clicks + 1 end end
+    qol.castAt = nil
+
+    eq(cfg.dismountInteract, true, "dismounting to use objects is on")
+
+    Stub.player.buffs = { MOUNT }
+    eq(qol:OnCastRefused("You are mounted."), true, "a refused object click dismounts")
+    eq(qol:FinishInteract(), true, "and is clicked again once you are off")
+    eq(clicks, 1, "through ClassicAPI")
+    eq(qol:FinishInteract(), false, "only once")
+
+    Stub.player.buffs = { MOUNT }
+    qol:OnCastRefused("You are mounted.")
+    Stub.player.buffs = { MOUNT }
+    eq(qol:FinishInteract(), false, "not while still mounted")
+    Stub.player.buffs = {}
+    hovered = "Mailbox"
+    eq(qol:FinishInteract(), false, "nor on a different object")
+    eq(clicks, 1, "so nothing else was clicked")
+
+    hovered = "Battered Chest"
+    cfg.dismountInteract = false
+    Stub.player.buffs = { MOUNT }
+    eq(qol:OnCastRefused("You are mounted."), false, "switched off, it stays put")
+    cfg.dismountInteract = true
+
+    qol.castAt = GetTime()
+    eq(qol:OnCastRefused("You are mounted."), false,
+            "a refused cast over an object follows the cast switch")
+
+    qol.castAt = nil
+    hovered = nil
+    eq(qol:OnCastRefused("You are mounted."), false, "no object, no dismount")
+
+    --[[ A portal refuses in words that do not say "mounted"; the right-click
+         just before it is what marks it as this. ]]--
+    hovered = "Portal to Stormwind"
+    Stub.player.buffs = { MOUNT }
+    qol.clickAt = nil
+    eq(qol:OnCastRefused("You cannot use that right now."), false,
+            "an unrelated refusal with no click is left alone")
+    qol.clickAt = GetTime()
+    eq(qol:OnCastRefused("You are too far away."), false, "range is not the mount")
+    eq(qol:OnCastRefused("You cannot use that right now."), true,
+            "any other refusal right after a click dismounts")
+    eq(qol:FinishInteract(), true, "and the portal is clicked again")
+    clicks = 0
+
+    --[[ An NPC under the cursor is covered the same way. ]]--
+    hovered = nil
+    local oldExists, oldName = UnitExists, UnitName
+    UnitExists = function(u) return u == "mouseover" end
+    UnitName = function(u) return u == "mouseover" and "Flight Master" or nil end
+    Stub.player.buffs = { MOUNT }
+    qol.clickAt = GetTime()
+    eq(qol:OnCastRefused("Unknown unit."), false, "an unknown-unit error is not the mount")
+    eq(qol:OnCastRefused("You cannot do that."), true, "a unit refusal dismounts")
+    eq(qol:OnCastRefused("You cannot do that."), false, "one click buys one dismount")
+    qol.clickAt = GetTime()
+    Stub.player.buffs = {}
+    eq(qol:FinishInteract(), true, "and talks to it again")
+    UnitExists, UnitName = oldExists, oldName
+    qol.clickAt = nil
+
+    GameTooltip.GetGameObject, GameTooltip.IsVisible = oldGet, oldVisible
+    InteractUnit = oldInteract
+    Stub.player.buffs = {}
+end
 
 cfg.dismount = false
 Stub.player.buffs = {}
@@ -12670,237 +12768,128 @@ Stub.destroyed = {}
 -- quests
 -- ---------------------------------------------------------------------------
 
---[[ **Handing in a quest you have already read**, from QuestHaste by WobLight.
-
-     The design is the good part and it is kept: **it is per quest**. The obvious
-     version of this accepts and hands in everything, and that is the version
-     that makes you miss the one quest you had not read. Opt-in, one at a time,
-     and the thing it is really for -- an Alterac Valley turn-in read forty times
-     -- is on the list after the first Ctrl-click. ]]--
-EqUIDB.quests = {}
-OB.quests = EqUIDB.quests
-
+--[==[ **Shift skips quest dialogue; nothing is skipped without it.** ]==]
 Stub.questCalls = {}
+Stub.questLog = {}
 Stub.quest = { title = "Kill Ten Rats", completable = true, choices = 0 }
 Stub.shiftDown, Stub.ctrlDown, Stub.altDown = false, false, false
+EqUIDB.lastTurnIn = nil
 
-eq(cfg.questHaste, false, "quest handling is off")
+local function questEvent(name, shift)
+    Stub.questCalls, Stub.gossipPicked = {}, nil
+    Stub.shiftDown = shift
+    event = name
+    qol:OnEvent()
+    Stub.shiftDown = false
+end
 
-event = "QUEST_DETAIL"
-qol:OnEvent()
-eq(table.getn(Stub.questCalls), 0, "so a quest window is left alone")
+local function picked()
+    local p = Stub.gossipPicked
+    return p and (p.kind .. " " .. p.index)
+end
 
-cfg.questHaste = true
+eq(cfg.questHaste, nil, "the old switch is gone")
+eq(cfg.questAll, nil, "and the other one")
 
---[[ Nothing remembered, no modifier: nothing happens. This is the whole safety
-     of the design -- a quest you have not opted into behaves exactly as it does
-     with the addon switched off. ]]--
-qol:OnEvent()
-eq(table.getn(Stub.questCalls), 0, "an unremembered quest is still left alone")
+for _, name in ipairs({ "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE" }) do
+    questEvent(name, false)
+    eq(table.getn(Stub.questCalls), 0, "without Shift nothing is done: " .. name)
+end
 
---[[ **Ctrl remembers and proceeds**, which is how a quest gets on the list: you
-     are already looking at it. ]]--
 Stub.ctrlDown = true
-qol:OnEvent()
+questEvent("QUEST_DETAIL", false)
 Stub.ctrlDown = false
+eq(table.getn(Stub.questCalls), 0, "Ctrl does nothing now")
 
-eq(Stub.questCalls[1], "accept", "Ctrl accepts it")
-eq(OB.quests["Kill Ten Rats"].accept, true, "and remembers it for next time")
+questEvent("QUEST_DETAIL", true)
+eq(Stub.questCalls[1], "accept", "Shift accepts")
 
-Stub.questCalls = {}
-qol:OnEvent()
-eq(Stub.questCalls[1], "accept", "so next time it goes by itself")
-
---[[ **Shift inverts**, which is one key doing two useful things: pushing an
-     unremembered quest through, and holding a remembered one while you read it. ]]--
-Stub.questCalls = {}
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(table.getn(Stub.questCalls), 0, "Shift holds a remembered quest")
-
-Stub.quest.title = "A Quest Nobody Saved"
-Stub.questCalls = {}
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(Stub.questCalls[1], "accept", "and pushes an unremembered one through")
-eq(OB.quests["A Quest Nobody Saved"], nil, "without remembering it")
-
---[[ Alt forgets, and forgets one half rather than the entry. A quest you
-     auto-accept but want to read the reward text for is a real thing, and
-     dropping the whole entry would quietly undo the other half. ]]--
-OB.quests["Kill Ten Rats"] = { accept = true, complete = true }
-Stub.quest.title = "Kill Ten Rats"
-Stub.questCalls = {}
-
-Stub.altDown = true
-qol:OnEvent()
-Stub.altDown = false
-
-eq(OB.quests["Kill Ten Rats"].accept, nil, "Alt forgets the half it is shown")
-eq(OB.quests["Kill Ten Rats"].complete, true, "and leaves the other half alone")
-eq(table.getn(Stub.questCalls), 0, "and does nothing else")
-
--- ---------------------------------------------------------------------------
--- the reward window
--- ---------------------------------------------------------------------------
-
---[[ **Never when there is a choice of reward.** `GetQuestReward` takes an index,
-     and picking for somebody is picking wrong -- the whole point of a choice is
-     that only they know which. So a quest with rewards to choose between stops
-     and waits, however firmly it is on the list.
-
-     Not a setting. There is no version of "pick a reward for me" that is a good
-     idea, and offering it would be offering a way to lose an item. ]]--
-OB.quests["Kill Ten Rats"] = { accept = true, complete = true }
-Stub.questCalls = {}
-Stub.quest.choices = 0
-
-event = "QUEST_COMPLETE"
-qol:OnEvent()
-eq(Stub.questCalls[1], "reward", "a quest with one reward is taken")
-
-Stub.questCalls = {}
-Stub.quest.choices = 3
-qol:OnEvent()
-eq(table.getn(Stub.questCalls), 0, "a quest with a choice of rewards is not")
-
-Stub.quest.choices = 0
-
---[[ And the middle window only presses on when the items are there. Pressing
-     otherwise asks the client to do something it will refuse. ]]--
-Stub.questCalls = {}
 Stub.quest.completable = false
-event = "QUEST_PROGRESS"
-qol:OnEvent()
+questEvent("QUEST_PROGRESS", true)
 eq(table.getn(Stub.questCalls), 0, "an incomplete quest is not handed in")
 
 Stub.quest.completable = true
-qol:OnEvent()
-eq(Stub.questCalls[1], "complete", "and a complete one is")
+questEvent("QUEST_PROGRESS", true)
+eq(Stub.questCalls[1], "complete", "Shift continues")
+
+questEvent("QUEST_COMPLETE", true)
+eq(Stub.questCalls[1], "reward", "Shift completes")
+
+Stub.quest.choices = 1
+questEvent("QUEST_COMPLETE", true)
+eq(table.getn(Stub.questCalls), 0, "a reward to choose is left to the player")
+Stub.quest.choices = 3
+questEvent("QUEST_COMPLETE", true)
+eq(table.getn(Stub.questCalls), 0, "and so is a choice of several")
+Stub.quest.choices = 0
+
+Stub.quest.money = 100
+questEvent("QUEST_COMPLETE", true)
+eq(table.getn(Stub.questCalls), 0, "a turn-in that costs money is not paid")
+Stub.quest.money = 0
 
 -- ---------------------------------------------------------------------------
 -- an NPC with several quests
 -- ---------------------------------------------------------------------------
 
---[[ **Shift rather than automatic**, and this is deliberate: a gossip menu is
-     also how you reach a flight master, a bank and a trainer, and an addon that
-     jumped to a quest every time you opened one would be taking the menu away. ]]--
+EqUIDB.lastTurnIn = nil
 Stub.gossipAvailable = { "Scrap Metal", "Ram Riding Harnesses" }
-Stub.gossipActive = { "Kill Ten Rats" }
-Stub.gossipPicked = nil
+Stub.gossipActive = { "Kill Ten Rats", "Armor Scraps" }
+Stub.gossipOptions = {}
 
-event = "GOSSIP_SHOW"
-qol:OnEvent()
-eq(Stub.gossipPicked, nil, "without Shift the menu is left as it is")
+questEvent("GOSSIP_SHOW", false)
+eq(picked(), nil, "without Shift the menu is left as it is")
 
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), "available 1", "Shift takes the first listed")
 
---[[ Available before active: taking a repeatable is what starts the loop, and
-     "Kill Ten Rats" is the one on the list. ]]--
-check(Stub.gossipPicked ~= nil, "with Shift, a quest is chosen")
-eq(Stub.gossipPicked.kind, "active", "the remembered one, whichever list it is in")
-eq(Stub.gossipPicked.index, 1, "by its position in that list")
+questEvent("QUEST_GREETING", true)
+eq(picked(), "active 1", "the greeting window lists turn-ins first")
 
---[==[ **Shift on a menu of quests you have never read takes the first one
-     on offer.** It used to take nothing, so Shift pushed a quest through its
-     own window and did nothing on the menu in front of it -- reported as
-     "only works when the quest is already open". New quests before turn-ins,
-     so Shift held across a menu accepts and then hands in. ]==]
-OB.quests = {}
-EqUIDB.quests = OB.quests
-Stub.gossipPicked = nil
+--[[ A hand-in clicked by hand is remembered as well as a skipped one. ]]--
+Stub.quest.title = "Armor Scraps"
+Stub.questCalls = {}
+GetQuestReward()
+eq(Stub.questCalls[1], "reward", "the real hand-in still happens")
+eq(qol:LastTurnIn(), "Armor Scraps", "and is remembered")
 
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(Stub.gossipPicked and Stub.gossipPicked.kind, "available",
-        "an unremembered menu takes the first quest on offer")
-eq(Stub.gossipPicked and Stub.gossipPicked.index, 1, "the first of them")
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), "active 2", "Shift repeats the last hand-in")
 
+Stub.gossipAvailable = { "Scrap Metal", "Armor Scraps" }
+Stub.gossipActive = {}
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), "available 2", "also when it is offered again as new")
+
+qol:NoteTurnIn("Somewhere Else")
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), "available 1", "not on this menu: the first")
+
+--[[ Unready turn-ins are passed over, even the last one handed in. ]]--
 Stub.gossipAvailable = {}
-Stub.gossipPicked = nil
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(Stub.gossipPicked and Stub.gossipPicked.kind, "active",
-        "and with nothing on offer, the first turn-in")
+Stub.gossipActive = { "Kill Ten Rats", "Armor Scraps" }
+Stub.questLog = { { title = "Kill Ten Rats", objectives = 1 },
+                  { title = "Armor Scraps", complete = 1, objectives = 1 } }
+qol:NoteTurnIn("Kill Ten Rats")
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), "active 2", "an unfinished quest is not picked")
+Stub.questLog = {}
 
 --[[ A dialogue with one thing to say is a page to turn; several is a menu. ]]--
-Stub.gossipAvailable, Stub.gossipActive = {}, {}
+Stub.gossipActive = {}
 Stub.gossipOptions = { "Tell me more." }
-Stub.gossipPicked = nil
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(Stub.gossipPicked and Stub.gossipPicked.kind, "option",
-        "with no quests and one thing to say, Shift says it")
-eq(Stub.gossipPicked and Stub.gossipPicked.index, 1, "the one")
-
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), "option 1", "with no quests and one thing to say, Shift says it")
+questEvent("GOSSIP_SHOW", false)
+eq(picked(), nil, "and without Shift nothing is said")
 Stub.gossipOptions = { "I want to browse your goods.", "Train me." }
-Stub.gossipPicked = nil
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(Stub.gossipPicked, nil, "a menu of several is left to the person")
+questEvent("GOSSIP_SHOW", true)
+eq(picked(), nil, "a menu of several is left to the person")
 
-Stub.gossipOptions = { "Tell me more." }
-Stub.gossipPicked = nil
-qol:OnEvent()
-eq(Stub.gossipPicked, nil, "and without Shift nothing is said")
-
---[[ The other kind of menu, no gossip text, behaves the same. ]]--
 Stub.gossipOptions = {}
-Stub.gossipAvailable = { "Scrap Metal" }
-Stub.gossipPicked = nil
-event = "QUEST_GREETING"
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-eq(Stub.gossipPicked and Stub.gossipPicked.kind, "available",
-        "Shift on a greeting takes the quest on offer too")
-event = "GOSSIP_SHOW"
-
-Stub.gossipAvailable = { "Scrap Metal", "Ram Riding Harnesses" }
-Stub.gossipActive = { "Kill Ten Rats" }
-
---[[ **1.12 answers a gossip list as one flat run of title, level, title, level.**
-     Pulling the titles back out of that is the part that can be got wrong, and
-     getting it wrong silently picks a level number as a quest name. ]]--
-OB.quests = { ["Ram Riding Harnesses"] = { accept = true } }
-EqUIDB.quests = OB.quests
-Stub.gossipPicked = nil
-
-Stub.shiftDown = true
-qol:OnEvent()
-Stub.shiftDown = false
-
-eq(Stub.gossipPicked.kind, "available", "the second available quest is found")
-eq(Stub.gossipPicked.index, 2, "at its own index, not at twice it")
-
---[[ "Every quest" is the repeatables machine, and it should stay off for anyone
-     levelling: the first read of a quest is the only chance to notice it is the
-     wrong one. ]]--
-OB.quests = {}
-EqUIDB.quests = OB.quests
-Stub.quest.title = "Something Brand New"
-Stub.questCalls = {}
-
-event = "QUEST_DETAIL"
-qol:OnEvent()
-eq(table.getn(Stub.questCalls), 0, "a new quest is not accepted")
-
-cfg.questAll = true
-qol:OnEvent()
-eq(Stub.questCalls[1], "accept", "unless every quest is switched on")
-cfg.questAll = false
-
-cfg.questHaste = false
-Stub.questCalls = {}
 Stub.gossipAvailable, Stub.gossipActive = {}, {}
+Stub.questCalls = {}
+EqUIDB.lastTurnIn = nil
 
 -- ---------------------------------------------------------------------------
 -- the automatic roll lists, which had no coverage at all
@@ -13339,6 +13328,21 @@ Stub.bonusBarOffset = 0
 bars:MirrorAllVisibility()
 
 check(GLOBAL_mainAnchor:IsShown(), "and it comes back when the stance drops")
+
+--[[ A client that answers a bonus offset while no bonus bar is drawn (reported
+     on a rogue out of stealth) must not leave the screen without a main bar. ]]--
+GLOBAL_bonusFrame = getglobal("BonusActionBarFrame")
+GLOBAL_wasUp = GLOBAL_bonusFrame and GLOBAL_bonusFrame:IsShown()
+if GLOBAL_bonusFrame then
+    GLOBAL_bonusFrame:Hide()
+    Stub.bonusBarOffset = 1
+    bars:MirrorAllVisibility()
+    check(GLOBAL_mainAnchor:IsShown(),
+            "an offset with no bonus bar drawn keeps the main bar up")
+    Stub.bonusBarOffset = 0
+    if GLOBAL_wasUp then GLOBAL_bonusFrame:Show() end
+    bars:MirrorAllVisibility()
+end
 
 -- ---------------------------------------------------------------------------
 -- which of the client's four extra bars exist
@@ -14799,7 +14803,13 @@ GLOBAL_barCfg.showRepBar = false
 GLOBAL_bars:ApplyProgressBars()
 
 check(not GLOBAL_xpBar:IsShown(), "switching the experience bar off hides it")
-check(not GLOBAL_repBar:IsShown(), "and the reputation bar too")
+check(GLOBAL_repBar:IsShown(), "a pinned faction still shows its bar with the switch off")
+
+local pinnedKept = Stub.watchedFaction
+Stub.watchedFaction = nil
+GLOBAL_bars:ApplyProgressBars()
+check(not GLOBAL_repBar:IsShown(), "and an unpinned one goes with the switch")
+Stub.watchedFaction = pinnedKept
 
 
 --[[ **The bag slots and the micro menu, as bars you can put somewhere.**
@@ -19743,6 +19753,7 @@ GLOBAL_goneIds = { [30017] = "Onyxian Drake", [30019] = "Beige Riding Scorpid",
 function GLOBAL_CountGone(rows)
     local found, where = 0, nil
     for unit, packed in pairs(rows or {}) do
+        packed = GLOBAL_idb.UnpackLootRow(packed)
         for i = 1, table.getn(packed), 2 do
             if GLOBAL_goneIds[packed[i]] then
                 found = found + 1
@@ -19763,19 +19774,19 @@ eq(GLOBAL_gone, 0, "and no object holds one", tostring(GLOBAL_goneWhere))
      2.5% as the last entry of a twelve-item list; the other eleven are the
      point of this assertion, because a removal that takes the row apart is
      worse than the row it was fixing. ]==]
-check(table.getn(GLOBAL_lootDb.units[6]) >= 22,
+check(table.getn(GLOBAL_idb.UnpackLootRow(GLOBAL_lootDb.units[6])) >= 22,
         "a mob that carried one keeps the rest of its drops",
-        tostring(table.getn(GLOBAL_lootDb.units[6]) / 2) .. " drops")
-check(math.mod(table.getn(GLOBAL_lootDb.units[6]), 2) == 0,
+        tostring(table.getn(GLOBAL_idb.UnpackLootRow(GLOBAL_lootDb.units[6])) / 2) .. " drops")
+check(math.mod(table.getn(GLOBAL_idb.UnpackLootRow(GLOBAL_lootDb.units[6])), 2) == 0,
         "in whole id/chance pairs")
 
 --[[ The count in the header is the count in the table. ]]--
 GLOBAL_edges = 0
 for _, packed in pairs(GLOBAL_lootDb.units) do
-    GLOBAL_edges = GLOBAL_edges + (table.getn(packed) / 2)
+    GLOBAL_edges = GLOBAL_edges + (table.getn(GLOBAL_idb.UnpackLootRow(packed)) / 2)
 end
 for _, packed in pairs(GLOBAL_lootDb.objects) do
-    GLOBAL_edges = GLOBAL_edges + (table.getn(packed) / 2)
+    GLOBAL_edges = GLOBAL_edges + (table.getn(GLOBAL_idb.UnpackLootRow(packed)) / 2)
 end
 eq(GLOBAL_edges, GLOBAL_lootDb.edgeCount, "and the header's count still matches",
         tostring(GLOBAL_edges) .. " vs " .. tostring(GLOBAL_lootDb.edgeCount))
@@ -19795,6 +19806,7 @@ check(GLOBAL_idb:OctoItemDB() == nil
 function GLOBAL_DropSources(itemId)
     local found = 0
     for _, packed in pairs(GLOBAL_lootDb.units) do
+        packed = GLOBAL_idb.UnpackLootRow(packed)
         for i = 1, table.getn(packed), 2 do
             if packed[i] == itemId then found = found + 1 end
         end
@@ -22123,6 +22135,18 @@ local castSpell, castFraction = OB.CastInfo("Bloodscalp Berserker")
 eq(castSpell, "Fireball", "the spell is known")
 eq(castFraction, nil, "and its progress is not, which is said rather than faked")
 
+--[[ **A cast that landed is over.** The log never says a cast ended; the hit or
+     the buff line is the only trace, and it names the caster and the spell. An
+     unrelated line, or a different spell, leaves the bar alone. ]]--
+eq(OB.casts:ReadFinishLine("Bloodscalp Berserker hits you for 40."), false,
+        "a melee line does not end a cast")
+eq(OB.casts:ReadFinishLine("Bloodscalp Berserker's Frostbolt hits you for 40."), false,
+        "nor does a different spell")
+eq(OB.CastInfo("Bloodscalp Berserker"), "Fireball", "the cast is still there")
+eq(OB.casts:ReadFinishLine("Bloodscalp Berserker's Fireball hits you for 40 Fire damage."), true,
+        "the spell landing ends the cast")
+eq(OB.CastInfo("Bloodscalp Berserker"), nil, "and the bar is gone")
+
 --[==[ **A cast that ends, which nothing was reading.**
 
      `StopCast` was called from exactly one place -- the player's own
@@ -22222,6 +22246,72 @@ check(drainFraction and drainFraction > 0.9,
 OB.casting["Ghost"] = { spell = "Fireball", start = GetTime() - 60, duration = 3000 }
 eq(OB.CastInfo("Ghost"), nil, "a cast that ran out is gone when next asked about")
 eq(OB.casting["Ghost"], nil, "and forgotten rather than left behind")
+
+--[==[ **Enemy cast bars, the deep dive (2026-12-18).**
+
+     Reported: timers wrong sometimes, a bar "casting" when nothing is. Four
+     causes, each pinned here.
+
+     1. With `UNIT_CASTEVENT` the log sentence for the same cast wrote a second
+        record under the bare name, which the GUID's `CAST` never ended.
+     2. "begins to perform" is an ability, held five seconds with nothing to end
+        it.
+     3. A cast landing taught nothing, so unknown durations stayed unknown.
+     4. The target frame asked by name, so two mobs of one name shared a bar. ]==]
+context = "enemy cast bars: "
+
+Stub.spellNames = { [134] = "Frost Nova Test" }
+Stub.plateUnits = { ["0xMOB1"] = { name = "Defias Bandit" }, ["0xMOB2"] = { name = "Defias Bandit" } }
+OB.casting = {}
+OB.casts.eventSeen = nil
+
+Stub.FireEvent("UNIT_CASTEVENT", "0xMOB1", "0xPLAYER", "START", 134, 2500)
+check(OB.casts.eventSeen, "an exact cast event is noticed")
+
+event, arg1 = "CHAT_MSG_SPELL_CREATURE_VS_SELF_DAMAGE", "Defias Bandit begins to cast Frost Nova Test."
+OB.casts:OnEvent()
+check(OB.casting["Defias Bandit"] == OB.casting["0xMOB1"],
+        "the sentence for a cast already told exactly writes nothing of its own")
+
+Stub.FireEvent("UNIT_CASTEVENT", "0xMOB1", "0xPLAYER", "CAST", 134, 0)
+eq(OB.CastInfo("Defias Bandit"), nil, "so finishing leaves nothing under the name")
+eq(OB.CastInfo("0xMOB1"), nil, "or the GUID")
+
+OB.casts.eventSeen = nil
+OB.casting = {}
+event, arg1 = "CHAT_MSG_SPELL_CREATURE_VS_SELF_DAMAGE", "Defias Bandit begins to cast Frost Nova Test."
+OB.casts:OnEvent()
+eq(OB.CastInfo("Defias Bandit"), "Frost Nova Test", "without exact events the log still opens a bar")
+
+OB.casts.eventSeen = true
+OB.casting = {}
+Stub.FireEvent("UNIT_CASTEVENT", "0xMOB2", "0xPLAYER", "START", 134, 2500)
+eq(OB.casts:ReadFinishLine("Defias Bandit's Frost Nova Test hits you."), false,
+        "a same-named mob's hit does not end an exactly-tracked cast")
+eq(OB.CastInfo("0xMOB2"), "Frost Nova Test", "which is still running")
+
+OB.casts.eventSeen = nil
+OB.casting = {}
+event, arg1 = "CHAT_MSG_SPELL_CREATURE_VS_SELF_DAMAGE", "Defias Bandit begins to perform Rend Test."
+OB.casts:OnEvent()
+check(OB.casting["Defias Bandit"] and OB.casting["Defias Bandit"].instantish, "an ability is marked as near-instant")
+OB.casting["Defias Bandit"].start = GetTime() - 2
+eq(OB.CastInfo("Defias Bandit"), nil, "and is gone after two seconds, not five")
+
+OB.castTimes = OB.castTimes or {}
+OB.castTimes["Taught Bolt"] = nil
+OB.casting = {}
+OB.StartCast("Defias Bandit", "Taught Bolt")
+OB.casting["Defias Bandit"].start = GetTime() - 2
+OB.casts:ReadFinishLine("Defias Bandit's Taught Bolt hits you for 40.")
+check(OB.castTimes["Taught Bolt"] and OB.castTimes["Taught Bolt"] >= 1900 and OB.castTimes["Taught Bolt"] <= 2100,
+        "a landed cast teaches its measured length")
+OB.LearnCastTime("Taught Bolt", 500, true)
+check(OB.castTimes["Taught Bolt"] >= 1900, "a measurement never replaces a known number")
+OB.castTimes["Taught Bolt"] = nil
+
+OB.casts.eventSeen = nil
+OB.casting = {}
 
 --[[ And the plate draws it, for any plate, because the lookup is by name. ]]--
 cfg.castbar = true
@@ -24363,6 +24453,122 @@ getglobal("TargetFrameDebuff1"):Hide()
 getglobal("TargetFrameDebuff2"):Hide()
 OB.auras = {}
 
+--[==[ **Shadow of Death counts down six seconds, and a recast restarts it.**
+
+     Ollie, 2026-12-18. Driven through the log path (`AddAura`) and then through
+     the client's own cast event, which is the path that has to work when the
+     combat log does not announce a refresh. ]==]
+OB.auras = {}
+OB.auraLengths = {}
+OB.auraMine = {}
+Stub.SetClock(50000)
+OB.AddAura("Gordok Enforcer", "Shadow of Death")
+eq(OB.AuraTimeText("Gordok Enforcer", "Shadow of Death"), "6s",
+        "Shadow of Death starts at six seconds")
+Stub.SetClock(50003)
+eq(OB.AuraTimeText("Gordok Enforcer", "Shadow of Death"), "3s", "and counts down")
+Stub.SetClock(50005)
+OB.AddAura("Gordok Enforcer", "Shadow of Death")
+eq(OB.AuraTimeText("Gordok Enforcer", "Shadow of Death"), "6s",
+        "a recast before it ends restarts the full six")
+Stub.SetClock(50012)
+eq(OB.AuraTimeText("Gordok Enforcer", "Shadow of Death"), nil,
+        "and it ends six seconds after the recast, not the first cast")
+
+--[[ The cast event restarts it with no log line at all. ]]--
+UnitGUID = function(unit)
+    if unit == "player" then return "0xPLAYER" end
+    if unit == "target" then return "0xTARGET" end
+    return nil
+end
+Stub.spellNames = { [90001] = "Shadow of Death", [90002] = "Rend" }
+Stub.SetUnitAuras("target", {}, { "Shadow of Death" })
+Stub.debuffs["target"] = { { texture = "Icons/SoD", count = 1, dtype = "none" } }
+getglobal("TargetFrameDebuff1"):Show()
+OB.auras = {}
+OB.auraLengths = {}
+Stub.SetClock(51000)
+OB.auraWatch.scanned = nil
+OB.AddAura("Gordok Enforcer", "Shadow of Death")
+OB.auraWatch:ScanTarget()
+Stub.SetClock(51004)
+Stub.FireEvent("UNIT_CASTEVENT", "0xPLAYER", "0xTARGET", "CAST", 90001, 0)
+eq(OB.AuraTimeText("Gordok Enforcer", "Shadow of Death"), "6s",
+        "the player's own recast restarts the timer without a log line")
+check(OB.IsMine("Gordok Enforcer", "Shadow of Death"),
+        "and files the debuff as the player's")
+
+Stub.FireEvent("UNIT_CASTEVENT", "0xSOMEONE", "0xTARGET", "CAST", 90002, 0)
+check(not OB.IsMine("Gordok Enforcer", "Rend"),
+        "somebody else's cast is not the player's")
+
+--[[ A tick line is the fallback owner for a client with no cast event. ]]--
+Stub.FireEvent("CHAT_MSG_SPELL_PERIODIC_CREATURE_DAMAGE",
+        "Gordok Enforcer suffers 40 Shadow damage from your Corruption.")
+check(OB.IsMine("Gordok Enforcer", "Corruption"),
+        "the player's own damage tick marks the debuff theirs")
+
+--[==[ **The player's debuffs go leftmost.** Three on the target, the client's
+     order is other / mine / other; the buttons must show mine / other / other,
+     with their timers and tooltips following. ]==]
+OB.auras = {}
+OB.auraLengths = {}
+OB.auraMine = {}
+Stub.SetClock(52000)
+Stub.SetUnitAuras("target", {}, { "Sunder Armor", "Corruption", "Rend" })
+Stub.debuffs["target"] = {
+    { texture = "Icons/Sunder", count = 2, dtype = "none" },
+    { texture = "Icons/Corruption", count = 1, dtype = "Magic" },
+    { texture = "Icons/Rend", count = 1, dtype = "none" },
+}
+for i = 1, 3 do
+    getglobal("TargetFrameDebuff" .. i):Show()
+    _G["TargetFrameDebuff" .. i .. "Icon"] = getglobal("TargetFrameDebuff" .. i):CreateTexture(
+            "TargetFrameDebuff" .. i .. "Icon", "ARTWORK")
+end
+OB.AddAura("Gordok Enforcer", "Sunder Armor")
+OB.AddAura("Gordok Enforcer", "Corruption")
+OB.AddAura("Gordok Enforcer", "Rend")
+OB.MarkMine("Gordok Enforcer", "Corruption")
+frames.debuffMap = nil
+
+Stub.SetClock(52003)
+frames:ApplyAuraTimers("target")
+
+eq(frames.debuffMap and frames.debuffMap[1], 2, "the player's Corruption is drawn in slot one")
+eq(frames.debuffMap and frames.debuffMap[2], 1, "the rest keep the client's order after it")
+eq(frames.debuffMap and frames.debuffMap[3], 3, "all of them")
+eq(getglobal("TargetFrameDebuff1Icon").texture, "Icons/Corruption",
+        "slot one's picture is the player's debuff",
+        tostring(getglobal("TargetFrameDebuff1Icon").texture))
+eq(frames.slotSource[getglobal("TargetFrameDebuff1")], 2,
+        "and its tooltip is told which client debuff it shows")
+eq(getglobal("TargetFrameDebuff1").ecoAuraTimer:GetText(), "15s",
+        "its timer is Corruption's, eighteen seconds less three",
+        tostring(getglobal("TargetFrameDebuff1").ecoAuraTimer:GetText()))
+eq(getglobal("TargetFrameDebuff2").ecoAuraTimer:GetText(), "27s",
+        "and slot two's is Sunder Armor's, thirty less three",
+        tostring(getglobal("TargetFrameDebuff2").ecoAuraTimer:GetText()))
+
+--[[ Nothing of the player's: the client's order stands and nothing is moved. ]]--
+OB.auraMine = {}
+frames:ApplyAuraTimers("target")
+eq(frames.debuffMap, nil, "with none of them the player's, nothing is reordered")
+
+--[[ Switched off. ]]--
+OB.MarkMine("Gordok Enforcer", "Corruption")
+cfg.ownDebuffsFirst = false
+frames:ApplyAuraTimers("target")
+eq(frames.debuffMap, nil, "the setting turns it off")
+cfg.ownDebuffsFirst = nil
+
+for i = 1, 3 do getglobal("TargetFrameDebuff" .. i):Hide() end
+OB.auras = {}
+OB.auraMine = {}
+Stub.debuffs["target"] = nil
+Stub.SetUnitAuras("target", {}, {})
+Stub.spellNames = {}
+
 --[==[ **And the same for a buff, which had no table to look in.**
 
      Everything above works and none of it ran on the buff half: `AURA_SLOTS`
@@ -24468,6 +24674,119 @@ eq(OB.PlayerSpellRank("Rend"), nil, "a spell the character lacks has no rank")
 OB.AddAura("Gordok Enforcer", "Rend")
 eq(OB.AuraTimeLeft("Gordok Enforcer", "Rend"), 21,
         "so it falls back to the longest, as before")
+
+--[==[ **A refresh replaces the timer, it does not add one.** An 8 second Rupture,
+     four seconds on, then a 10 second one: one aura, ten seconds left. The old
+     cast's length must not survive the new application. ]==]
+OB.auras, OB.auraSeen, OB.auraLengths, OB.auraStacks = {}, {}, {}, {}
+Stub.SetClock(70000)
+local short, long = OB.ComboDuration("Rupture", 1), OB.ComboDuration("Rupture", 2)
+eq(long - short, 2, "each combo point is two seconds of Rupture")
+OB.NoteComboPoints(1)
+OB.NoteComboPoints(0)
+OB.AddAura("Tanuki", "Rupture")
+eq(OB.AuraTimeLeft("Tanuki", "Rupture"), short, "the short Rupture")
+
+Stub.SetClock(70004)
+eq(OB.AuraTimeLeft("Tanuki", "Rupture"), short - 4, "four seconds on, four fewer left")
+
+OB.NoteComboPoints(2)
+OB.NoteComboPoints(0)
+OB.AddAura("Tanuki", "Rupture")
+eq(OB.AuraTimeLeft("Tanuki", "Rupture"), long, "the longer recast replaces it")
+
+local ruptures = 0
+for spell in pairs(OB.auras["Tanuki"]) do ruptures = ruptures + 1 end
+eq(ruptures, 1, "and there is still just one Rupture")
+
+Stub.SetClock(70009)
+eq(OB.AuraTimeLeft("Tanuki", "Rupture"), long - 5, "counting down from the new length")
+
+--[==[ **Stacks.** The log writes the count into the name; it is peeled off, so
+     "Sunder Armor (2)" renews "Sunder Armor" instead of becoming a second one. ]==]
+OB.auras, OB.auraSeen, OB.auraLengths, OB.auraStacks = {}, {}, {}, {}
+Stub.SetClock(71000)
+OB.AddAura("Tanuki", "Sunder Armor")
+eq(OB.AuraStacks("Tanuki", "Sunder Armor"), nil, "one stack shows no number")
+
+Stub.SetClock(71010)
+OB.AddAura("Tanuki", "Sunder Armor (2)")
+eq(OB.AuraStacks("Tanuki", "Sunder Armor"), 2, "the count is read off the name")
+eq(OB.auras["Tanuki"]["Sunder Armor (2)"], nil, "and no second aura is made")
+eq(OB.auras["Tanuki"]["Sunder Armor"], 71010, "the one aura was renewed")
+
+--[[ A scan seeing a bigger stack is an application too; a smaller one is not. ]]--
+Stub.SetClock(71020)
+OB.NoteAura("Tanuki", "Sunder Armor", nil, 3)
+eq(OB.AuraStacks("Tanuki", "Sunder Armor"), 3, "a scan updates the count")
+eq(OB.auras["Tanuki"]["Sunder Armor"], 71020, "and a stack going up renews the timer")
+Stub.SetClock(71025)
+OB.NoteAura("Tanuki", "Sunder Armor", nil, 2)
+eq(OB.AuraStacks("Tanuki", "Sunder Armor"), 2, "a count going down is shown")
+eq(OB.auras["Tanuki"]["Sunder Armor"], 71020, "without touching the timer")
+
+OB.RemoveAura("Tanuki", "Sunder Armor (2)")
+eq(OB.AuraStacks("Tanuki", "Sunder Armor"), nil, "a fade clears the stacks")
+eq(OB.auras["Tanuki"]["Sunder Armor"], nil, "and the aura")
+
+OB.AddAura("Tanuki", "Sunder Armor (4)")
+OB.ForgetUnitAuras("Tanuki")
+eq(OB.AuraStacks("Tanuki", "Sunder Armor"), nil, "death clears the stacks")
+
+--[==[ **A script borrowing the target must not bring back one you cleared.**
+     Mouseover macros do `TargetUnit`, cast, `TargetLastTarget`; BigWigs does the
+     same with `TargetByName`. With nothing targeted (Escape) the client hands
+     back the one just cleared. A `Stub.Tick` is the next frame. ]==]
+do
+    local qol = OB.modules.qol
+    local mob = { name = "Boss" }
+    local old = { name = "Old Target" }
+    Stub.targetable["Boss"] = mob
+    Stub.unitTargets = { mouseover = mob }
+    qol:Config().keepTargetCleared = true
+
+    local function cleared()
+        Stub.Tick()
+        Stub.player.hasTarget, Stub.target, Stub.lastTarget = true, old, nil
+        ClearTarget()
+        Stub.Tick()
+    end
+
+    cleared()
+    TargetUnit("mouseover")
+    eq(Stub.target, mob, "the macro borrowed the mouseover")
+    TargetLastTarget()
+    eq(Stub.target, nil, "a mouseover macro with no target leaves it empty")
+
+    cleared()
+    TargetByName("Boss", true)
+    TargetLastTarget()
+    eq(Stub.target, nil, "and so does a boss mod peeking by name")
+
+    cleared()
+    Stub.player.hasTarget, Stub.target = true, old
+    TargetUnit("mouseover")
+    TargetLastTarget()
+    eq(Stub.target, old, "with a target, the old one is restored")
+
+    --[[ The peek is over by the next frame, so a choice made afterwards stands. ]]--
+    cleared()
+    TargetByName("Boss", true)
+    Stub.Tick()
+    TargetLastTarget()
+    eq(Stub.target, old, "a last-target key press on a later frame still works")
+
+    qol:Config().keepTargetCleared = false
+    cleared()
+    TargetUnit("mouseover")
+    TargetLastTarget()
+    eq(Stub.target, old, "off means the client's own behaviour")
+
+    qol:Config().keepTargetCleared = true
+    Stub.Tick()
+    Stub.targetable["Boss"], Stub.unitTargets = nil, nil
+    Stub.player.hasTarget, Stub.target = false, nil
+end
 
 --[==[ **Nothing is written down when it would change nothing.** A spell whose
      table has one entry for every rank, or none at all, is left to the existing
@@ -29100,7 +29419,7 @@ check(OB.CommandBuiltin("@fps") ~= nil, "a builtin is found by its marker")
 check(OB.CommandBuiltin("TOGGLERUN") == nil, "and a binding is not one")
 
 Stub.chat = {}
-eq(OB.PrintCommands(), 10, "and the whole list can be printed")
+eq(OB.PrintCommands(), 11, "and the whole list can be printed")
 
 -- ---------------------------------------------------------------------------
 -- hiding the interface without losing the way back
@@ -33866,6 +34185,25 @@ eq(GLOBAL_timerPt[1], "CENTER", "the timer is centred")
 eq(GLOBAL_timerPt[2], GLOBAL_plate.debuffs[1], "on the icon it belongs to")
 eq(GLOBAL_timerPt[3], "CENTER", "middle against middle")
 
+--[[ **The row is centred, and sixteen debuffs make two rows of it.** ]]--
+GLOBAL_plate.debuffDrawn = 3
+GLOBAL_plates:PositionDebuffs(GLOBAL_plate)
+local _, _, _, x1 = GLOBAL_plate.debuffs[1]:GetPoint(1)
+local _, _, _, x2 = GLOBAL_plate.debuffs[2]:GetPoint(1)
+local _, _, _, x3 = GLOBAL_plate.debuffs[3]:GetPoint(1)
+eq(x2, 0, "the middle of three sits on the centre")
+eq(x1, -x3, "and the outer two mirror each other")
+
+GLOBAL_plate.debuffDrawn = 10
+GLOBAL_plates:PositionDebuffs(GLOBAL_plate)
+local _, _, _, _, y1 = GLOBAL_plate.debuffs[1]:GetPoint(1)
+local _, _, _, x9, y9 = GLOBAL_plate.debuffs[9]:GetPoint(1)
+local _, _, _, x10 = GLOBAL_plate.debuffs[10]:GetPoint(1)
+check(y9 > y1, "the ninth starts a second row above")
+eq(x9, -x10, "and the short row is centred too")
+eq(OB.profile.modules.nameplates.debuffCount, 16, "sixteen are drawn by default")
+GLOBAL_plate.debuffDrawn = 0
+
 --[==[ **And outlined whatever the profile says**, because it is over a picture
      now and a debuff icon is whatever colour its art happens to be. Every other
      string on a plate takes the reader's outline setting; this one is forced. ]==]
@@ -34312,12 +34650,156 @@ end
 
 GLOBAL_ShareCodeTest()
 
+--[==[ Buying past one stack: the sums, the caps, the confirm and the pacing. ]==]
+function GLOBAL_MultiBuyTest()
+
+context = "multibuy: "
+EqUIDB = nil
+local OB = boot("ROGUE", 3)
+local qol = OB.modules.qol
+
+local function water(stock)
+    return { name = "Test Water", price = 25, bundle = 5, stock = stock }
+end
+local function bags(slots)
+    for bag = 0, 4 do Stub.SetBag(bag, { slots = bag == 0 and slots or 0 }) end
+end
+
+Stub.items[Stub.ItemId("Test Water")] = { name = "Test Water", maxStack = 20 }
+Stub.items[Stub.ItemId("Test Arrow")] = { name = "Test Arrow", maxStack = 200,
+        itemType = "Projectile", subType = "Arrow" }
+Stub.items[Stub.ItemId("Test Bag")] = { name = "Test Bag", maxStack = 1 }
+Stub.merchant = { water(), { name = "Test Arrow", price = 10, bundle = 200 },
+                  { name = "Test Bag", price = 500 } }
+Stub.money = 1000000
+Stub.bought = {}
+bags(16)
+MerchantFrame:Show()
+
+local offer = qol:MultiBuyOffer(1)
+eq(offer.limit, 64, "sixteen empty slots hold sixty-four fives")
+eq(offer.per, 4, "a request is one stack, four fives")
+eq(qol:MultiBuyOffer(2).per, 1, "a bundle as big as its stack goes one at a time")
+eq(qol:MultiBuyOffer(3).limit, 16, "an unstackable item is capped by slots")
+
+Stub.money = 260
+offer = qol:MultiBuyOffer(1)
+eq(offer.limit, 10, "money caps it")
+eq(offer.why, "you cannot afford more", "and says so")
+Stub.money = 1000000
+
+Stub.merchant[1] = water(35)
+offer = qol:MultiBuyOffer(1)
+eq(offer.limit, 7, "limited stock caps it")
+eq(offer.why, "the vendor has no more", "and says so")
+Stub.merchant[1] = water()
+
+Stub.SetBag(0, { slots = 2, { name = "Test Water", count = 12 } })
+eq(qol:MultiBuyOffer(1).limit, 5, "a part stack counts: 8 + 20 is five fives")
+
+Stub.items[2101] = { name = "Test Quiver", itemType = "Quiver", subType = "Quiver" }
+Stub.equipped[20] = { 2101 }
+bags(1)
+Stub.SetBag(1, { slots = 4 })
+eq(qol:MultiBuyOffer(1).limit, 4, "water does not go in a quiver")
+eq(qol:MultiBuyOffer(2).limit, 5, "arrows do")
+Stub.equipped[20] = nil
+bags(16)
+
+--[[ The click. ]]--
+local button = CreateFrame("Button", "MerchantItem1ItemButton", MerchantFrame)
+button:SetID(1)
+local function shiftClick()
+    local saved = this
+    this = button
+    Stub.shiftDown = true
+    MerchantItemButton_OnClick("RightButton")
+    Stub.shiftDown = false
+    this = saved
+end
+
+Stub.split = nil
+shiftClick()
+eq(Stub.split.max, 320, "the split box goes past one stack")
+eq(Stub.split.min, 5, "in steps of the bundle")
+
+Stub.popups = {}
+button.SplitStack(button, 100)
+eq(Stub.popups[table.getn(Stub.popups)], "EQUI_MULTIBUY", "a multibuy asks first")
+eq(table.getn(Stub.bought), 0, "and buys nothing until answered")
+
+StaticPopupDialogs["EQUI_MULTIBUY"].OnAccept()
+Stub.Tick(0.1)
+eq(table.getn(Stub.bought), 1, "one request goes out")
+eq(Stub.bought[1].count, 4, "of a stack's worth")
+Stub.Tick(0.1)
+eq(table.getn(Stub.bought), 1, "and the next waits its turn")
+Stub.Tick(0.1, 60)
+eq(table.getn(Stub.bought), 5, "twenty bundles take five requests")
+eq(qol:CountItem(Stub.ItemId("Test Water")), 100, "all one hundred arrive")
+eq(Stub.money, 1000000 - 500, "at the quoted price")
+eq(qol.multiBuyJob, nil, "and it finishes")
+
+--[[ One bundle is an ordinary purchase. ]]--
+Stub.bought, Stub.popups = {}, {}
+qol:ChooseQuantity(1, 5)
+eq(table.getn(Stub.popups), 0, "one bundle is not asked about")
+eq(table.getn(Stub.bought), 1, "and is bought")
+
+--[[ A server that drops the request is never asked twice. ]]--
+Stub.bought = {}
+Stub.merchantDrops = true
+qol:ChooseQuantity(1, 100)
+qol:ConfirmMultiBuy()
+Stub.Tick(0.5, 30)
+eq(table.getn(Stub.bought), 1, "a lost purchase is not re-sent")
+eq(qol.multiBuyJob, nil, "it stops instead")
+Stub.merchantDrops = false
+
+--[[ Closing the window stops the run and voids an open question. ]]--
+Stub.bought = {}
+qol:ChooseQuantity(1, 100)
+qol:ConfirmMultiBuy()
+Stub.Tick(0.1)
+MerchantFrame:Hide()
+Stub.FireEvent("MERCHANT_CLOSED")
+Stub.Tick(0.5, 10)
+eq(table.getn(Stub.bought), 1, "nothing more after the window closes")
+check(not qol:ConfirmMultiBuy(), "and a late yes buys nothing")
+MerchantFrame:Show()
+
+--[[ Off, the client's own box comes back. ]]--
+OB.profile.modules.qol.buyAnyAmount = false
+Stub.split = nil
+shiftClick()
+eq(Stub.split.max, 20, "switched off, the stock one-stack box")
+eq(button.eqStockSplit, nil, "and the button is left as it was")
+
+MerchantFrame:Hide()
+
+end
+
+GLOBAL_MultiBuyTest()
+
 print(string.rep("-", 70))
 for i = 1, table.getn(failures) do
     print("FAIL  " .. failures[i])
 end
 if failed == 0 then print("no failures") end
 print(string.rep("-", 70))
+--[==[ **The layout is applied once more, a few seconds after login.** Reported:
+     wrong at login, right after choosing the same profile again. ]==]
+do
+    local late = boot("ROGUE", 3, { lateRefresh = true })
+    eq(late.lateRefreshes, nil, "nothing late has happened at login")
+    Stub.Tick(0.5, 4)
+    eq(late.lateRefreshes, nil, "nor inside the first two seconds")
+    Stub.Tick(0.5, 4)
+    eq(late.lateRefreshes, 1, "the layout is re-applied once after the client settles")
+    Stub.Tick(0.5, 20)
+    eq(late.lateRefreshes, 1, "and only once")
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 
 

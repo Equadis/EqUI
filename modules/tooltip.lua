@@ -2020,6 +2020,98 @@ function M:LevelMarkup(level)
     return rgbText(level, { r, g, b })
 end
 
+--[[ **The guild, on a player's tooltip, whether or not the client wrote it.**
+
+     Some clients leave the `<Guild>` row off. When there is none, it is put in
+     as line two -- under the name, where the client keeps it -- by moving every
+     line below it down one. Left-hand text only: a unit tooltip has nothing
+     useful on the right. ]]--
+function M:EnsureGuildLine(tip, unit, player)
+    if not player or type(GetGuildInfo) ~= "function" then return false end
+
+    local guild = GetGuildInfo(unit)
+    if type(guild) ~= "string" or guild == "" then return false end
+
+    local count = tip:NumLines() or 0
+    local second = tooltipLine(tip, "Left", 2)
+    local text = second and plain(second:GetText())
+    if text and string.find(text, guild, 1, true) then return false end
+
+    tip:AddLine(" ")
+    local last = tooltipLine(tip, "Left", count + 1)
+    if not last then return false end
+
+    for i = count + 1, 3, -1 do
+        local from, to = tooltipLine(tip, "Left", i - 1), tooltipLine(tip, "Left", i)
+        if from and to then
+            to:SetText(from:GetText())
+            local r, g, b = from:GetTextColor()
+            to:SetTextColor(r or 1, g or 1, b or 1)
+        end
+    end
+
+    second = tooltipLine(tip, "Left", 2)
+    second:SetText("<" .. guild .. ">")
+    local mine = type(GetGuildInfo) == "function" and GetGuildInfo("player")
+    if mine and mine == guild then
+        second:SetTextColor(0.25, 1, 0.25)
+    else
+        second:SetTextColor(0.8, 0.8, 0.8)
+    end
+
+    tip:Show()
+    return true
+end
+
+--[[ **What the unit is targeting**, as the last row: `Targeting: Name`, and a red
+     `YOU` when it is you. Found again by its prefix on every pass, because the
+     decoration is re-applied while the tooltip stays up and must not add a row
+     each time; with no target the row is blanked rather than removed. ]]--
+function M:EnsureTargetLine(tip, unit)
+    if type(UnitExists) ~= "function" or type(UnitName) ~= "function" then return false end
+    if unit == "player" then return false end
+
+    local target = unit .. "target"
+    local text = nil
+
+    if UnitExists(target) then
+        if type(UnitIsUnit) == "function" and UnitIsUnit(target, "player") then
+            text = "Targeting: |cffff2020YOU|r"
+        else
+            local who = UnitName(target)
+            if who and who ~= "" then
+                local colour = { 1, 1, 1 }
+                if type(UnitIsPlayer) == "function" and UnitIsPlayer(target)
+                        and type(UnitClass) == "function" then
+                    local className, token = UnitClass(target)
+                    if not token then token = OB.ClassToken(className) end
+                    local r, g, b = OB.ClassColor(token)
+                    colour = { r, g, b }
+                end
+                text = "Targeting: " .. rgbText(who, colour)
+            end
+        end
+    end
+
+    local found
+    for i = 2, (tip:NumLines() or 0) do
+        local line = tooltipLine(tip, "Left", i)
+        local shown = line and plain(line:GetText())
+        if shown and string.find(shown, "^Targeting:") then found = line break end
+    end
+
+    if not found then
+        if not text then return false end
+        tip:AddLine(text, 1, 1, 1)
+        tip:Show()
+        return true
+    end
+
+    found:SetText(text or " ")
+    found:SetTextColor(1, 1, 1)
+    return true
+end
+
 function M:ColorUnitInfo(tip)
     local name, unit = self:TooltipUnit(tip)
     if not name or not unit then return false end
@@ -2044,6 +2136,9 @@ function M:ColorUnitInfo(tip)
     local levelMarkup = self:LevelMarkup(level)
     local player = type(UnitIsPlayer) == "function" and UnitIsPlayer(unit)
     local replacement
+
+    self:EnsureGuildLine(tip, unit, player)
+    self:EnsureTargetLine(tip, unit)
 
     if player then
         local race = type(UnitRace) == "function" and UnitRace(unit) or nil

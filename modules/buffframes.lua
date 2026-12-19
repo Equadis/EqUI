@@ -1770,7 +1770,16 @@ function M:SetTimerText(button, value, seconds)
     --[[ The decision, written down where the per-frame assertion can find it
          without doing any of this again. ]]--
     button.eqEcoTimerValue = value
-    button.eqEcoTimerColor = r and { r, g or 1, b or 1, a or 1 } or nil
+    if r then
+        --[[ One table per button, refilled: this runs for every aura several
+             times a second and a fresh table each time is pure garbage. ]]--
+        local c = button.eqEcoTimerColorTable
+        if not c then c = {}; button.eqEcoTimerColorTable = c end
+        c[1], c[2], c[3], c[4] = r, g or 1, b or 1, a or 1
+        button.eqEcoTimerColor = c
+    else
+        button.eqEcoTimerColor = nil
+    end
 
     return self:AssertTimer(button)
 end

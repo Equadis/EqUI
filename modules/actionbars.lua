@@ -1035,6 +1035,8 @@ function M:LayoutFamily(prefix, count, anchor, rows, spacing, scale, alpha, show
                 this = saved
             end
 
+            self:ClearButtonCover(button)
+
             button:ClearAllPoints()
             button:SetPoint("TOPLEFT", anchor, "TOPLEFT", x, y)
 
@@ -1088,6 +1090,30 @@ end
      instead of to `MainMenuBar` is what stops that argument happening at all.
 
      DragonflightUI does the same and for the same reason. ]]--
+--[[ **The whole square takes the click.**
+
+     Anything laid over an action button -- a cooldown model, a number holder, an
+     overlay another addon parents to it -- that takes the mouse eats the click
+     wherever it covers, which is the middle of the icon and not its rim. The
+     button's own hit area is put back to its full rectangle, and every child
+     frame is told to let the mouse through. ]]--
+function M:ClearButtonCover(button)
+    if not button then return false end
+
+    if button.SetHitRectInsets then button:SetHitRectInsets(0, 0, 0, 0) end
+    if button.EnableMouse then button:EnableMouse(true) end
+
+    if button.GetChildren then
+        local kids = { button:GetChildren() }
+        for i = 1, table.getn(kids) do
+            local kid = kids[i]
+            if kid and kid.EnableMouse then kid:EnableMouse(false) end
+        end
+    end
+
+    return true
+end
+
 function M:Anchor(name, point, x, y)
     self.anchors = self.anchors or {}
 
@@ -1221,11 +1247,15 @@ function M:StorePosition(bar, frame)
 
          No migration: drag mode threw on every use until now, so there is no
          saved position anywhere written under the old key. ]]--
+    --[[ **In screen units, not the bar's own.** Divided by the scale the number
+         belonged to one scale only; change the scale and the bar jumped.
+         `PlaceAnchor` divides it back out at whatever scale is current. Written
+         to the same `x`/`y` the old versions used, with `unit` marking the ones
+         that are already in screen units. ]]--
     cfg.positions[bar.key] = {
-        x = OB.Round((frame:GetLeft() + (frame:GetWidth() / 2))
-                - ((GetScreenWidth() / 2) / scale)),
-        y = OB.Round((frame:GetBottom() + (frame:GetHeight() / 2))
-                - ((GetScreenHeight() / 2) / scale)),
+        x = ((frame:GetLeft() + (frame:GetWidth() / 2)) * scale) - (GetScreenWidth() / 2),
+        y = ((frame:GetBottom() + (frame:GetHeight() / 2)) * scale) - (GetScreenHeight() / 2),
+        unit = "screen",
     }
 
     return true
@@ -1253,7 +1283,16 @@ function M:PlaceAnchor(anchor, bar)
     anchor:ClearAllPoints()
 
     if saved then
-        anchor:SetPoint("CENTER", UIParent, "CENTER", saved.x, saved.y)
+        local scale = anchor.GetScale and anchor:GetScale() or 1
+        if not scale or scale <= 0 then scale = 1 end
+
+        --[[ A position written before `unit` existed is in the units of whatever
+             scale the bar had then, which is the one it has now. ]]--
+        if saved.unit == "screen" then
+            anchor:SetPoint("CENTER", UIParent, "CENTER", saved.x / scale, saved.y / scale)
+        else
+            anchor:SetPoint("CENTER", UIParent, "CENTER", saved.x, saved.y)
+        end
     else
         anchor:SetPoint(bar.point, UIParent, bar.point, bar.x, bar.y)
     end
@@ -2576,7 +2615,6 @@ function M:ApplyBars()
     for i = 1, table.getn(BARS) do
         local bar = BARS[i]
         local anchor = self:Anchor(bar.name, bar.point, bar.x, bar.y)
-        self:PlaceAnchor(anchor, bar)
 
         --[[ One row unless asked otherwise, and every button unless asked
              otherwise -- so a bar nobody has touched looks exactly as it did.
@@ -2593,6 +2631,13 @@ function M:ApplyBars()
                 cfg[bar.key .. "Scale"] or 1,
                 cfg[bar.key .. "Alpha"] or 1,
                 shown)
+
+        --[[ **Placed after it is sized and scaled, not before.** An offset is in
+             the frame's own scale, so placing first and scaling after moved the
+             bar by the scale ratio -- and a bar re-sized later moved with it.
+             The anchor is centred, so what it holds then grows and shrinks
+             outward from the middle rather than off one edge. ]]--
+        self:PlaceAnchor(anchor, bar)
 
         self:MirrorVisibility(anchor, bar)
     end
@@ -2657,7 +2702,17 @@ function M:MirrorVisibility(anchor, bar)
              flag, which a UI addon or a test harness can leave standing. ]]--
         local page = CURRENT_ACTIONBAR_PAGE or 1
 
-        if (GetBonusBarOffset() or 0) > 0 and page == 1 then show = false end
+        --[[ **And only when the bonus bar is really drawn.** An offset above
+             zero with the bonus frame not shown means the client has not put a
+             bonus bar up (some servers answer a stance offset all the time), and
+             standing the main bar down then leaves nothing on screen. The main
+             bar is the fallback: showing it can never hide a live bar. ]]--
+        local bonus = getglobal("BonusActionBarFrame")
+        local bonusUp = bonus and bonus.IsShown and bonus:IsShown()
+
+        if (GetBonusBarOffset() or 0) > 0 and page == 1 and bonusUp then
+            show = false
+        end
     end
 
     if show then anchor:Show() else anchor:Hide() end
@@ -2867,7 +2922,13 @@ function M:OnEvent()
         --[[ Remembered even when a faction is pinned, so switching the pin off
              later has something to fall back to straight away rather than
              waiting for the next kill. ]]--
-        if name then self.latestFaction = name end
+        if name then
+            self.latestFaction = name
+            --[[ Kept across sessions: after a relog nothing has been earned yet,
+                 and a level-60 character with no pin would see no bar at all
+                 until the next reputation gain. ]]--
+            self:Config().lastFaction = name
+        end
     end
 
     self:Apply()
@@ -3122,6 +3183,7 @@ local function makeCooldownText(cooldown)
 
     local holder = CreateFrame("Frame", name .. "EqEcoCooldownText", cooldown)
     holder:SetAllPoints(cooldown)
+    holder:EnableMouse(false)
 
     if holder.SetFrameLevel and parent.GetFrameLevel then
         holder:SetFrameLevel((parent:GetFrameLevel() or 0) + 1)
@@ -3314,7 +3376,8 @@ function M:BarFaction()
 
     if not self:Config().repFollowsLatest then return nil end
 
-    local fname, fstanding, low, high, fvalue = self:FactionByName(self.latestFaction)
+    local fname, fstanding, low, high, fvalue =
+            self:FactionByName(self.latestFaction or self:Config().lastFaction)
     if not fname then return nil end
 
     return fname, fstanding, fvalue - low, high - low
@@ -3394,6 +3457,58 @@ function M:ShowRepTooltip(frame)
     return true
 end
 
+--[==[ **The client's rested marker follows this bar, not the one it was built for.**
+
+     The blue tick at the end of the rested bonus belongs to `MainMenuExpBar`,
+     which this addon replaces -- so the tick stayed where the old bar was, on
+     top of whatever sits there now. It is parked on the experience bar here, at
+     the end of the rested stretch, and the client's own updates are followed by
+     the same placement so they cannot move it back. ]==]
+function M:PlaceRestedTick()
+    local tick = getglobal("ExhaustionTick")
+    if not tick or not tick.SetPoint then return end
+
+    local xp = self.progress and self.progress.xp
+    if not (xp and xp:IsShown() and xp.rested and xp.rested:IsShown()) then
+        tick:Hide()
+        return
+    end
+
+    local value, max = self:PlayerXP()
+    local rested = self:RestedXP()
+    if max <= 0 or rested <= 0 then
+        tick:Hide()
+        return
+    end
+
+    local reach = value + rested
+    if reach > max then reach = max end
+
+    tick:SetParent(xp)
+    tick:ClearAllPoints()
+    tick:SetPoint("CENTER", xp, "LEFT", (reach / max) * xp:GetWidth(), 0)
+    tick:SetFrameLevel(xp:GetFrameLevel() + 3)
+    tick:Show()
+end
+
+function M:HookRestedTick()
+    if self.restedTickHooked then return end
+    self.restedTickHooked = true
+
+    local names = { "ExhaustionTick_OnEvent", "ExhaustionTick_Update", "ExhaustionTick_OnUpdate" }
+    for i = 1, table.getn(names) do
+        local name = names[i]
+        local original = getglobal(name)
+        if type(original) == "function" then
+            setglobal(name, function(a, b, c, d)
+                original(a, b, c, d)
+                local m = OB.modules and OB.modules.actionbars
+                if m and m.PlaceRestedTick then m:PlaceRestedTick() end
+            end)
+        end
+    end
+end
+
 function M:ProgressFrame(key, name)
     self.progress = self.progress or {}
     if self.progress[key] then return self.progress[key] end
@@ -3419,6 +3534,7 @@ function M:ProgressFrame(key, name)
         frame.rested:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
         frame.rested:SetTexture(0.25, 0.4, 0.9, 0.55)
         frame.rested:Hide()
+        self:HookRestedTick()
     end
 
     --[==[ **Both bars take the mouse now.**
@@ -4203,13 +4319,22 @@ function M:ApplyProgressBars()
         return false
     end
 
-    if cfg.showXPBar then
+    --[[ **"Show as Experience Bar" in the reputation pane.** Pinning a faction
+         is the client's way of saying this bar replaces experience, so the
+         experience bar steps aside and reputation takes its place at the same
+         height. The same goes when experience is not shown at all -- at the cap,
+         or switched off -- rather than leaving reputation floating above a gap. ]]--
+    local pinned = self:WatchedFaction() and true or false
+    local xpShown = false
+
+    if cfg.showXPBar and not pinned then
         local value, max = self:PlayerXP()
 
         --[[ At the level cap there is no experience left to earn, and a bar
              stuck at nothing for the rest of a character's life is furniture
              rather than information. ]]--
         if max > 0 and not self:AtLevelCap() then
+            xpShown = true
             self:StyleProgressBar("xp", "ExperienceBar", value, max,
                     self:XPBarText(),
                     cfg.xpBarColor or { 0.6, 0.2, 0.8 }, 12)
@@ -4230,14 +4355,20 @@ function M:ApplyProgressBars()
                     xp.rested:Hide()
                 end
             end
+            self:PlaceRestedTick()
         elseif xp then
             xp:Hide()
+            self:PlaceRestedTick()
         end
     elseif xp then
         xp:Hide()
+        self:PlaceRestedTick()
     end
 
-    if cfg.showRepBar then
+    --[[ Pinning a faction ("Show as Experience Bar") is an explicit request for
+         this bar, so it shows even with "Show Reputation Bar" switched off --
+         that switch only governs the guessed, follow-the-latest bar. ]]--
+    if cfg.showRepBar or pinned then
         --[[ Through `BarFaction`, which falls back to the faction you last
              earned reputation with when nothing is pinned. ]]--
         local name, _, value, max = self:BarFaction()
@@ -4245,7 +4376,7 @@ function M:ApplyProgressBars()
         if name and max and max > 0 then
             self:StyleProgressBar("rep", "ReputationBar", value, max,
                     self:RepBarText(),
-                    cfg.repBarColor or { 0.2, 0.6, 0.9 }, 26)
+                    cfg.repBarColor or { 0.2, 0.6, 0.9 }, xpShown and 26 or 12)
         elseif rep then
             rep:Hide()
         end

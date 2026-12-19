@@ -2380,7 +2380,7 @@ local AUX_BAR_TEXT_SUFFIXES = {
     "TextStringLeft", "TextStringRight",
 }
 
-function M:AuxBarTextStrings(bar, primary)
+function M:AuxBarTextStrings(bar, primary, skipNumeric)
     local out, seen = {}, {}
     if not bar then return out end
 
@@ -2438,8 +2438,10 @@ function M:AuxBarTextStrings(bar, primary)
     -- sibling frame instead of on the StatusBar itself. There is no stable
     -- global name for those regions, so discover numeric FontStrings inside
     -- the owning Blizzard unit frame as a final fallback.
-    local extra = self:FrameNumericTextStrings(bar, primary)
-    for i = 1, table.getn(extra) do add(extra[i]) end
+    if not skipNumeric then
+        local extra = self:FrameNumericTextStrings(bar, primary)
+        for i = 1, table.getn(extra) do add(extra[i]) end
+    end
 
     return out
 end
@@ -2466,7 +2468,7 @@ local function looksLikeStatusNumber(value)
     return rest == ""
 end
 
-function M:FrameNumericTextStrings(bar, primary)
+function M:FrameNumericTextStrings(bar, primary, unfiltered)
     local out, seen = {}, {}
     local entry = self:BarRole(bar)
     if not entry then return out end
@@ -2503,7 +2505,7 @@ function M:FrameNumericTextStrings(bar, primary)
         if excluded[obj] or seen[obj] then return end
         if not obj.GetText or not obj.SetText then return end
         if obj.GetObjectType and obj:GetObjectType() ~= "FontString" then return end
-        if not looksLikeStatusNumber(obj:GetText()) then return end
+        if not unfiltered and not looksLikeStatusNumber(obj:GetText()) then return end
 
         seen[obj] = true
         table.insert(out, obj)
@@ -2533,34 +2535,49 @@ end
 
      Discovery walks the client's whole unit frame -- a table for every region
      and child -- and it ran on every value update of every bar: eleven kilobytes
-     a call, several bars, several times a second. That is most of what this
-     addon allocated, and every byte of it waited for the next collection. The
-     strings it finds are the client's own, made once at load, and what keeps
-     them hidden is `ReassertAuxBarTexts` every frame, not this. So a bar is
-     searched once in ten seconds, or at once when asked (`force`). ]]--
-function M:SuppressAuxBarTexts(bar, primary, force)
-    if not bar then return 0 end
-    local now = GetTime()
-    self.auxScanAt = self.auxScanAt or {}
-    local at = self.auxScanAt[bar]
-    if not force and at and now - at < 10 and self.auxScanPrimary and self.auxScanPrimary[bar] == primary then
-        return 0
-    end
-    self.auxScanAt[bar] = now
-    self.auxScanPrimary = self.auxScanPrimary or {}
-    self.auxScanPrimary[bar] = primary
+     a call, several bars, several times a second. That was most of what this
+     addon allocated. The *set* of strings on a frame is fixed -- the client
+     makes them once at load -- so the set is found once in ten seconds.
 
+     **What is on them is not, and is read every time.** The client's left and
+     right health numbers are empty until the unit has them and then say "45%"
+     or "911": only a string that reads as a number is one to hide, and that is
+     true of a string one update and not the one before. Deciding it once in ten
+     seconds left the extra numbers on the bar's edges until the next search.
+     So the search is cached and the test on the text is not. ]]--
+function M:SuppressAuxBarTexts(bar, primary)
+    if not bar then return 0 end
     self.auxBarTextOriginal = self.auxBarTextOriginal or {}
     self.auxBarTextByBar = self.auxBarTextByBar or {}
     self.auxBarTextByBar[bar] = self.auxBarTextByBar[bar] or {}
 
-    local list = self:AuxBarTextStrings(bar, primary)
-    local hidden = 0
+    local now = GetTime()
+    self.auxCache = self.auxCache or {}
+    local cache = self.auxCache[bar]
+    if not cache or cache.primary ~= primary or now - cache.at >= 10 then
+        cache = {
+            at = now, primary = primary,
+            named = self:AuxBarTextStrings(bar, primary, true),
+            numeric = self:FrameNumericTextStrings(bar, primary, true),
+        }
+        local named = {}
+        for i = 1, table.getn(cache.named) do named[cache.named[i]] = true end
+        cache.isNamed = named
+        self.auxCache[bar] = cache
+    end
 
+    local hidden = 0
+    local list = cache.named
     for i = 1, table.getn(list) do
         if self:HideBarText(bar, list[i]) then hidden = hidden + 1 end
     end
-
+    list = cache.numeric
+    for i = 1, table.getn(list) do
+        local text = list[i]
+        if not cache.isNamed[text] and (self.auxBarTextByBar[bar][text] or looksLikeStatusNumber(text:GetText())) then
+            if self:HideBarText(bar, text) then hidden = hidden + 1 end
+        end
+    end
     return hidden
 end
 
@@ -4893,17 +4910,183 @@ local AURA_SLOTS = {
      the number it already had, and the tooltip scan behind it is not free. ]]--
 local AURA_TIMER_INTERVAL = 0.25
 
+--[==[ **The player's own debuffs, leftmost.**
+
+     Ollie, 2026-12-18: *"make sure that debuffs THE PLAYER PUT ON THE ENEMY ARE
+     THE LEFTMOST DEBUFFS"*.
+
+     The client numbers the target's debuffs in the order it likes and draws slot
+     one on the left. It cannot be told otherwise, and re-anchoring the buttons
+     would mean guessing a layout this client may have changed -- so the buttons
+     stay where the client put them and what they *show* is permuted: slot `k`
+     is given the picture, count and border of client debuff `order[k]`, the
+     player's own first and every group in the client's own order.
+
+     `slotSource` says which client index a button is currently showing, which
+     is what its tooltip and its timer must ask about. It is a side table
+     rather than a field on the button for the reason the buttons are the
+     client's: nothing here may assume a frame's fields are ours.
+
+     Redone on every pass, because the client rewrites the buttons on every
+     `UNIT_AURA`; the aura module zeroes `nextAuraTimers` on those so the repaint
+     lands the same frame, before anything is drawn. Switched off with
+     `ownDebuffsFirst = false`. ]==]
+M.slotSource = {}
+M.tipHooked = {}
+
+local DEBUFF_SLOTS = 16
+
+function M:DebuffOrder(unit, owner)
+    if type(UnitDebuff) ~= "function" then return nil end
+
+    local names, mine, total = {}, {}, 0
+
+    for j = 1, DEBUFF_SLOTS do
+        local texture = UnitDebuff(unit, j)
+        if not texture then break end
+
+        total = j
+
+        local frame = getglobal("TargetFrameDebuff" .. j)
+        local spell = frame and self:AuraSpellOn(frame, unit, j, true)
+
+        --[[ Noted before it is asked about, so a debuff first met on this pass
+             is on the clock and in the store like any other. ]]--
+        if spell and OB.NoteAura then OB.NoteAura(owner, spell) end
+
+        names[j] = spell
+        mine[j] = spell and OB.IsMine and OB.IsMine(owner, spell) or false
+    end
+
+    local order = {}
+    local anyMine, anyOther = false, false
+
+    for j = 1, total do
+        if mine[j] then table.insert(order, j) anyMine = true end
+    end
+
+    for j = 1, total do
+        if not mine[j] then table.insert(order, j) anyOther = true end
+    end
+
+    return order, total, (anyMine and anyOther)
+end
+
+function M:HookDebuffTooltip(frame)
+    if self.tipHooked[frame] then return end
+    if not frame.GetScript or not frame.SetScript then return end
+
+    self.tipHooked[frame] = true
+
+    local original = frame:GetScript("OnEnter")
+
+    frame:SetScript("OnEnter", function()
+        local source = M.slotSource[this]
+
+        if source and GameTooltip and GameTooltip.SetUnitDebuff then
+            GameTooltip:SetOwner(this, "ANCHOR_BOTTOMRIGHT")
+            GameTooltip:SetUnitDebuff("target", source)
+            return
+        end
+
+        if original then original() end
+    end)
+end
+
+--[[ Puts the client's own arrangement back, for when nothing needs moving any
+     more but the buttons still hold the last permutation. The next `UNIT_AURA`
+     would do it too; this is for the quarter second before one. ]]--
+function M:RestoreDebuffs()
+    for j = 1, DEBUFF_SLOTS do
+        local frame = getglobal("TargetFrameDebuff" .. j)
+        if frame then self.slotSource[frame] = nil end
+    end
+
+    self.debuffMap = nil
+
+    if type(TargetDebuffButton_Update) == "function" then
+        pcall(TargetDebuffButton_Update)
+    elseif type(TargetFrame_UpdateAuras) == "function" then
+        pcall(TargetFrame_UpdateAuras)
+    end
+end
+
+function M:ApplyDebuffOrder(unit, owner)
+    local cfg = self:Config()
+
+    if cfg.ownDebuffsFirst == false or not owner then
+        if self.debuffMap then self:RestoreDebuffs() end
+        return false
+    end
+
+    local order, total, needed = self:DebuffOrder(unit, owner)
+
+    if not order or not needed then
+        --[[ Everything is the player's, or nothing is: the client's order is
+             already the answer. ]]--
+        if self.debuffMap then self:RestoreDebuffs() end
+        return false
+    end
+
+    local map = {}
+
+    for k = 1, total do
+        local j = order[k]
+        local frame = getglobal("TargetFrameDebuff" .. k)
+
+        map[k] = j
+
+        if frame then
+            local texture, count, kind = UnitDebuff(unit, j)
+            local base = "TargetFrameDebuff" .. k
+
+            self.slotSource[frame] = j
+            self:HookDebuffTooltip(frame)
+
+            local icon = getglobal(base .. "Icon")
+            if icon and icon.SetTexture then icon:SetTexture(texture) end
+
+            local number = getglobal(base .. "Count")
+            if number and number.SetText then
+                if count and count > 1 then
+                    number:SetText(count)
+                    number:Show()
+                else
+                    number:SetText("")
+                    number:Hide()
+                end
+            end
+
+            local border = getglobal(base .. "Border")
+            local colour = DebuffTypeColor and DebuffTypeColor[kind or "none"]
+            if border and colour and border.SetVertexColor then
+                border:SetVertexColor(colour.r, colour.g, colour.b)
+            end
+        end
+    end
+
+    self.debuffMap = map
+    return true
+end
+
 function M:ApplyAuraTimers(unit)
     local cfg = self:Config()
+
+    --[[ Resolved once for the whole pass: it is the same unit for every slot,
+         and `UnitName` is not free. ]]--
+    local owner = self:AuraOwner(unit)
+
+    --[[ Before the setting below, because where the buttons sit is not about
+         whether they carry a number. ]]--
+    if unit == "target" then
+        self:ApplyDebuffOrder(unit, owner)
+    end
 
     if not cfg.auraTimers then
         self:HideAuraTimers()
         return 0
     end
 
-    --[[ Resolved once for the whole pass: it is the same unit for every slot,
-         and `UnitName` is not free. ]]--
-    local owner = self:AuraOwner(unit)
     local shown = 0
 
     for s = 1, table.getn(AURA_SLOTS) do
@@ -4915,8 +5098,15 @@ function M:ApplyAuraTimers(unit)
             if frame then
                 local text = self:AuraTimerText(frame)
 
+                --[[ A debuff button may be showing a different client slot
+                     than its own number -- see `ApplyDebuffOrder`. ]]--
+                local index = i
+                if set.harmful and self.debuffMap and self.debuffMap[i] then
+                    index = self.debuffMap[i]
+                end
+
                 local spell = owner and frame:IsShown()
-                        and self:AuraSpellOn(frame, unit, i, set.harmful)
+                        and self:AuraSpellOn(frame, unit, index, set.harmful)
 
                 --[==[ **What is read here starts a clock if nothing else has.**
 
@@ -5719,7 +5909,26 @@ function M:UpdateCastBar(id, unit, enabled)
     local who = UnitName and UnitName(unit) or nil
     local spell, fraction, channel, remaining = nil, nil, nil, nil
 
-    if who then spell, fraction, channel, remaining = OB.CastInfo(who) end
+    --[==[ **By the unit's own identity first.** Two mobs of one name share a name
+         and nothing else, so a frame asking by name showed whichever of them cast
+         last -- a bar on a target that was standing still. A GUID is asked first
+         and, where the client sends exact casts, believed; the name is only the
+         answer for a client that cannot, and for your own casts, which arrive
+         under it. A dead target is never casting. ]==]
+    if unit ~= "player" and type(UnitIsDead) == "function"
+            and UnitExists and UnitExists(unit) and UnitIsDead(unit) then
+        bar:Hide()
+        return false
+    end
+
+    local key, exact = OB.CastKey and OB.CastKey(unit)
+    if key and exact then spell, fraction, channel, remaining = OB.CastInfo(key) end
+
+    if not spell and who and unit ~= "target" then
+        spell, fraction, channel, remaining = OB.CastInfo(who)
+    elseif not spell and who and not (exact and OB.casts and OB.casts.eventSeen) then
+        spell, fraction, channel, remaining = OB.CastInfo(who)
+    end
 
     if not spell then
         bar:Hide()
@@ -5907,6 +6116,15 @@ function M:StyleFrame(entry)
     self:StyleBar(getglobal(entry.power), self:FrameSetting(id, "powerSize"),
             self:FrameSetting(id, "powerX") * mirror,
             self:FrameSetting(id, "powerY"), nil)
+
+    --[[ **Swapping the bar's texture drops the colour the client had put on it.**
+         The client colours this bar when the unit or its resource changes, not
+         when somebody restyles it, so after a restyle the energy bar sat grey
+         until something changed type. The resource colour is put back here. ]]--
+    local powerBar = getglobal(entry.power)
+    if powerBar and powerBar.SetStatusBarColor and entry.unit then
+        powerBar:SetStatusBarColor(OB.PowerColor(entry.unit))
+    end
 
     local name = getglobal(entry.name)
 

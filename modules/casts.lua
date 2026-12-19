@@ -52,9 +52,14 @@ function OB.CastTime(spell)
     return OB.castTimes and OB.castTimes[spell]
 end
 
-function OB.LearnCastTime(spell, milliseconds)
+function OB.LearnCastTime(spell, milliseconds, measured)
     if not spell or not milliseconds or milliseconds <= 0 then return end
     if not OB.castTimes then return end
+
+    --[[ A *measured* time -- the cast ending seen from outside, with latency in
+         it -- only fills a gap. It never replaces a number the client gave, or
+         one wrong measurement would stretch every later bar. ]]--
+    if measured and OB.castTimes[spell] then return end
 
     --[[ **The longest seen wins**, which is the opposite of the levels rule and
          right for the opposite reason. A cast time shortens with haste and with
@@ -73,7 +78,7 @@ end
      for everybody else, because the combat log does not. A nil duration is not a
      failure -- it is a bar that shows the spell's name and no progress, which is
      the honest drawing of "this is being cast and I do not know for how long". ]]--
-function OB.StartCast(name, spell, duration, channel)
+function OB.StartCast(name, spell, duration, channel, instantish)
     if not name or not spell then return false end
 
     if duration then OB.LearnCastTime(spell, duration) end
@@ -83,6 +88,8 @@ function OB.StartCast(name, spell, duration, channel)
         start = GetTime(),
         duration = duration or OB.CastTime(spell),
         channel = channel and true or nil,
+        learned = (not duration) and OB.CastTime(spell) and true or nil,
+        instantish = instantish and true or nil,
     }
 
     return true
@@ -158,12 +165,36 @@ function OB.CastInfo(name)
     local cast = OB.casting[name]
     if not cast then return nil end
 
+    --[==[ **A dead caster is not casting.** A cast filed under a GUID is asked
+         of the unit itself, so the one thing the combat log may never say -- a
+         mob dying mid-cast, out of sight or by DoT -- is answered by the client.
+         Only a token that resolves is trusted; an unresolvable one says nothing
+         either way. ]==]
+    if type(name) == "string" and string.sub(name, 1, 2) == "0x"
+            and type(UnitExists) == "function" then
+        local ok, exists = pcall(UnitExists, name)
+        if ok and not exists then
+            OB.StopCast(name)
+            return nil
+        end
+
+        if ok and exists and type(UnitIsDead) == "function" then
+            local dead = UnitIsDead(name)
+            if dead then
+                OB.StopCast(name)
+                return nil
+            end
+        end
+    end
+
     local elapsed = GetTime() - cast.start
 
     --[[ Unknown duration: kept for a few seconds and then dropped, because
          nothing will ever come along to end it. Five is longer than almost any
-         vanilla cast and short enough not to linger. ]]--
-    local limit = cast.duration and (cast.duration / 1000) or 5
+         vanilla cast; an "begins to perform" is an ability, which is nearly
+         always instant, so it is held for under two. ]]--
+    local limit = cast.duration and (cast.duration / 1000)
+            or (cast.instantish and 1.5 or 5)
 
     --[[ Through `StopCast` rather than by clearing the one key that was asked
          about, or a cast filed under a GUID *and* a name expires for whichever
@@ -200,6 +231,29 @@ function OB.CastInfo(name)
     if remaining < 0 then remaining = 0 end
 
     return cast.spell, fraction, cast.channel, remaining
+end
+
+--[==[ **The key a unit's cast is filed under, the most exact one there is.**
+
+     A GUID where the client gives one -- it tells two mobs of one name apart,
+     which a name never can -- and the name otherwise. Returned with whether it is
+     exact, so a caller can refuse to guess from a shared name when it is not. ]==]
+function OB.CastKey(unit)
+    if not unit or type(UnitExists) ~= "function" then return nil, false end
+
+    local ok, exists, guid = pcall(UnitExists, unit)
+    if not ok or not exists then return nil, false end
+
+    if type(guid) == "string" and guid ~= "" then return guid, true end
+
+    if type(UnitGUID) == "function" then
+        local ok2, g = pcall(UnitGUID, unit)
+        if ok2 and type(g) == "string" and g ~= "" then return g, true end
+    end
+
+    local name = UnitName and UnitName(unit) or nil
+    if name == "Unknown" then name = nil end
+    return name, false
 end
 
 --[==[ **An icon for a spell name, which 1.12 does not hand over.**
@@ -587,7 +641,7 @@ function M:ReadCastLine(text)
 
         if sentence then
             local who, spell = OB.ParseLine(text, sentence)
-            if who and spell then return who, spell end
+            if who and spell then return who, spell, i == 2 end
         end
     end
 
@@ -671,6 +725,10 @@ function M:OnEvent()
 
         if not guid then return end
 
+        --[[ From here the client is telling us exactly, so the sentences below
+             stop being a second, worse opinion about the same casts. ]]--
+        self.eventSeen = true
+
         if kind == "START" or kind == "CHANNEL" then
             local spell
             if type(SpellInfo) == "function" then
@@ -692,18 +750,65 @@ function M:OnEvent()
         return
     end
 
-    --[[ Everybody else, out of the log. ]]--
-    local who, spell = self:ReadCastLine(arg1)
+    --[==[ **Everybody else, out of the log -- unless the client already said.**
+
+         With `UNIT_CASTEVENT` every cast arrives with its GUID and its length.
+         The sentence for the same cast then wrote a second record under the bare
+         name, which nothing ended when the GUID's cast did: that was the bar left
+         "casting" after the cast landed, and its learned or five-second length was
+         the timer that disagreed with the real one. ]==]
+    local who, spell, instantish = self:ReadCastLine(arg1)
 
     if who then
-        OB.StartCast(who, spell)
+        if self.eventSeen and who ~= UnitName("player") then return end
+
+        OB.StartCast(who, spell, nil, nil, instantish)
         return
     end
 
     --[[ And the end of one. Tried only when the line was not a start, because a
          line cannot be both and the start set is the commoner of the two. ]]--
     local stopped = self:ReadStopLine(arg1)
-    if stopped then OB.StopCast(stopped) end
+    if stopped then OB.StopCast(stopped) return end
+
+    self:ReadFinishLine(arg1)
+end
+
+--[==[ **A cast that landed is a cast that ended.**
+
+     The log announces the start of a cast and never its end: a cast that
+     completes produces a hit, a buff or a debuff line instead. Without the
+     client's cast events there was nothing to end it, so a bar sat on the plate
+     -- for the full five seconds when its length was unknown -- showing an
+     enemy "casting" something it had finished or was now only ticking.
+
+     A line that begins with the caster's name and names the spell it was casting
+     is the cast arriving. Only the casters currently drawn are compared, so the
+     cost is a few plain-text finds per line. ]==]
+function M:ReadFinishLine(text)
+    if not text or not next(OB.casting) then return false end
+
+    local ended = false
+
+    for key, cast in pairs(OB.casting) do
+        if type(key) == "string" and cast.spell
+                and not (self.eventSeen and cast.keys)
+                and string.find(text, key, 1, true) == 1
+                and string.find(text, cast.spell, 1, true) then
+            --[[ The cast landing is the cast's real length, seen from outside:
+                 taught for next time where nothing better is known. ]]--
+            local took = GetTime() - cast.start
+            if not cast.duration and not cast.instantish and not cast.channel
+                    and took >= 0.4 and took <= 10 then
+                OB.LearnCastTime(cast.spell, math.floor(took * 1000 + 0.5), true)
+            end
+
+            OB.StopCast(key)
+            ended = true
+        end
+    end
+
+    return ended
 end
 
 M.frame = CreateFrame("Frame", "EquadisOverhaulCasts", UIParent)

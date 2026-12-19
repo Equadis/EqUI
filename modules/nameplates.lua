@@ -516,7 +516,8 @@ local M = OB.RegisterModule({
         debuffTimers = true,
 
         debuffSize = 14,
-        debuffCount = 8,
+        debuffCount = 16,
+        debuffCountRaised = false,
         debuffPosition = "TOP",
         debuffOffset = 4,
         debuffFilter = "none",
@@ -528,6 +529,10 @@ local M = OB.RegisterModule({
         raidIconY = -5,
 
         clickThrough = false,
+
+        -- How far below the bar the plate still counts as hovered (UI pixels), so
+        -- mouseover casts work over the mob's body and not only on its name.
+        hoverDepth = 90,
 
         -- ShaguPlates' libhealth defaults: require four observed health changes
         -- and five percent of total damage before trusting an inferred maximum.
@@ -557,6 +562,8 @@ local M = OB.RegisterModule({
 
         { "General", "__s_general2", "section", "general" },
         { "Click Through Nameplates", "clickThrough", "boolean" },
+        { "Hover Area Below Bar", "hoverDepth", "slider", 0, 250, 10,
+          nil, nil, "clickThrough" },
 
 --[==[ **How much evidence before a guess is trusted, decided here.**
 
@@ -760,8 +767,21 @@ local M = OB.RegisterModule({
     },
 })
 
+--[[ Eight to a row, so a full sixteen stacks into two rows over the plate
+     instead of running twice the width of the health bar. ]]--
+local DEBUFF_ROW = 8
+
 function M:Config()
-    return OB.profile.modules.nameplates
+    local cfg = OB.profile.modules.nameplates
+
+    --[[ Once, for profiles saved while eight was the default: they carry an 8
+         nobody picked, and it hid half of a raid boss's debuffs. ]]--
+    if cfg and not cfg.debuffCountRaised then
+        cfg.debuffCountRaised = true
+        if cfg.debuffCount == 8 then cfg.debuffCount = 16 end
+    end
+
+    return cfg
 end
 
 -- ---------------------------------------------------------------------------
@@ -1284,6 +1304,7 @@ function M:Adopt(frame)
          are textures rather than frames -- a texture has no children. Kept in
          its own list so the positioning pass can move the pair together. ]==]
     plate.debuffTimers = plate.debuffTimers or {}
+    plate.debuffCounts = plate.debuffCounts or {}
 
     for i = 1, 16 do
         local icon = plate.overlay:CreateTexture(nil, "OVERLAY")
@@ -1295,6 +1316,11 @@ function M:Adopt(frame)
                 "GameFontNormalSmall")
         timer:Hide()
         plate.debuffTimers[i] = timer
+
+        local count = OB.NewText(plate.textLayer or plate.overlay, "OVERLAY",
+                "GameFontNormalSmall")
+        count:Hide()
+        plate.debuffCounts[i] = count
     end
 
     --[==[ **The client's own combo points**, cut from the art the target
@@ -1493,19 +1519,32 @@ function M:PositionDebuffs(plate)
     local anchor = plate.name
     local point, relativePoint, y
 
+    local down = 1
     if cfg.debuffPosition == "BOTTOM" then
         anchor = plate.cast:IsShown() and plate.cast or plate.health
-        point, relativePoint, y = "TOPLEFT", "BOTTOMLEFT", -cfg.debuffOffset
+        point, relativePoint, y = "TOP", "BOTTOM", -cfg.debuffOffset
+        down = -1
     else
-        point, relativePoint, y = "BOTTOMLEFT", "TOPLEFT", cfg.debuffOffset
+        point, relativePoint, y = "BOTTOM", "TOP", cfg.debuffOffset
     end
+
+    local shown = plate.debuffDrawn or 0
 
     for i = 1, 16 do
         local icon = plate.debuffs[i]
         icon:SetWidth(size)
         icon:SetHeight(size)
         icon:ClearAllPoints()
-        icon:SetPoint(point, anchor, relativePoint, (i - 1) * (size + 2), y)
+        --[[ Each row is centred on its own, by how many are actually in it. ]]--
+        local row = math.floor((i - 1) / DEBUFF_ROW)
+        local inRow = shown - row * DEBUFF_ROW
+        if inRow > DEBUFF_ROW then inRow = DEBUFF_ROW end
+        if inRow < 1 then inRow = 1 end
+
+        local column = (i - 1) - row * DEBUFF_ROW
+        local x = (column - (inRow - 1) / 2) * (size + 2)
+
+        icon:SetPoint(point, anchor, relativePoint, x, y + down * row * (size + 2))
 
         --[==[ **In the middle of the icon, not under it.**
 
@@ -1524,6 +1563,14 @@ function M:PositionDebuffs(plate)
             timer:ClearAllPoints()
             timer:SetPoint("CENTER", icon, "CENTER", 0, 0)
             timer:SetJustifyH("CENTER")
+        end
+
+        local count = plate.debuffCounts and plate.debuffCounts[i]
+
+        if count then
+            count:ClearAllPoints()
+            count:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 2, -2)
+            count:SetJustifyH("RIGHT")
         end
     end
 end
@@ -1635,6 +1682,10 @@ function M:Style(plate)
          enough to sit inside a fourteen pixel icon. ]==]
     for i = 1, table.getn(plate.debuffTimers or {}) do
         OB.ApplyFont(plate.debuffTimers[i], cfg.nameSize - 2, "nameplates", true)
+    end
+
+    for i = 1, table.getn(plate.debuffCounts or {}) do
+        OB.ApplyFont(plate.debuffCounts[i], cfg.nameSize - 2, "nameplates", true)
     end
 
     self:PositionDebuffs(plate)
@@ -2449,6 +2500,31 @@ function M:ApplyPlateCollision(plate)
 
     plate.collisionWidth = width
     plate.collisionHeight = height
+    self:ApplyPlateHitArea(plate, width, height)
+end
+
+--[==[ **The part of a plate the mouse counts as hovered.**
+
+         The plate frame is cut down to the bar and name so plates sort around
+         each other, and the client hit-tests that frame only: hovering the mob
+         itself did nothing, so a mouseover cast worked only on the name. The hit
+         rectangle is widened to at least the bar, and let down past it by
+         `hoverDepth`, which reaches the body. Only what the mouse sees changes;
+         the frame's size, and so the overlap sorting, does not. ]==]
+function M:ApplyPlateHitArea(plate, width, height)
+    local frame = plate.frame
+    if not frame.SetHitRectInsets then return end
+    local cfg = self:Config()
+    local scale = self:UIScale()
+    local depth = cfg.clickThrough and 0 or (tonumber(cfg.hoverDepth) or 0) * scale
+    local barW = ((tonumber(cfg.width) or 120) + 8) * scale
+    local barH = ((tonumber(cfg.height) or 8) + (tonumber(cfg.nameSize) or 10) + 6) * scale
+    local side = math.max(0, (barW - width) / 2)
+    local up = math.max(0, (barH - height) / 2)
+    local key = side .. ":" .. up .. ":" .. depth
+    if plate.hitKey == key then return end
+    plate.hitKey = key
+    frame:SetHitRectInsets(-side, -side, -up, -(up + depth))
 end
 
 function M:RefreshTargetTreatment(plate, target)
@@ -2914,7 +2990,15 @@ function M:RefreshCast(plate)
         if unit then spell, fraction = OB.CastInfo(unit) end
     end
 
-    if not spell then
+    --[[ **A plate with its own unit token has been asked, and the answer was no.**
+         Falling through to the bare name would hand it a cast filed under the
+         name of some other mob of the same kind -- one off screen, or behind --
+         which is a bar on a mob that is not casting. Only a client that never
+         sends exact casts still needs the name. ]]--
+    local exact = not spell and OB.casts and OB.casts.eventSeen
+            and self:PlateUnit(plate) and true or false
+
+    if not spell and not exact then
         if who and self.visibleNameCounts and (self.visibleNameCounts[who] or 0) > 1 then
             self:HideCast(plate)
             return
@@ -3069,7 +3153,7 @@ function M:ScanExactDebuffs(plate, unit, verify)
         --[[ Noted, not added: this runs every second and `AddAura` stamps the
              time, so adding here restarted the clock on every pass and the
              timer under the icon never moved. See `OB.NoteAura`. ]]--
-        if spell then OB.NoteAura(UnitName(unit), spell, texture) end
+        if spell then OB.NoteAura(UnitName(unit), spell, texture, stacks) end
     end
 
     plate.debuffCache = fresh
@@ -3209,18 +3293,46 @@ function M:RefreshDebuffs(plate, unit, name, level)
                  debuff that is plainly still ticking is read as fact, and is
                  worse than admitting ignorance. ]==]
             self:DrawDebuffTimer(plate, drawn, name, entry.spell)
+            self:DrawDebuffCount(plate, drawn, name, entry)
         end
     end
 
     for i = drawn + 1, 16 do
         plate.debuffs[i]:Hide()
 
+        if plate.debuffCounts and plate.debuffCounts[i] then
+            plate.debuffCounts[i]:Hide()
+        end
+
         if plate.debuffTimers and plate.debuffTimers[i] then
             plate.debuffTimers[i]:Hide()
         end
     end
 
+    plate.debuffDrawn = drawn
     self:PositionDebuffs(plate)
+end
+
+--[[ **The stack count, from the same store the timer reads.** An exact scan
+     carries its own number; a guessed entry has none, so both fall back to the
+     store -- the plate and the target frame cannot then disagree. ]]--
+function M:DrawDebuffCount(plate, slot, name, entry)
+    local text = plate.debuffCounts and plate.debuffCounts[slot]
+    if not text then return false end
+
+    local n = entry and entry.stacks
+    if not n or n < 2 then
+        n = entry and entry.spell and OB.AuraStacks and OB.AuraStacks(name, entry.spell)
+    end
+
+    if not n or n < 2 then
+        text:Hide()
+        return false
+    end
+
+    text:SetText(n)
+    text:Show()
+    return true
 end
 
 function M:DrawDebuffTimer(plate, slot, name, spell)
