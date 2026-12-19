@@ -2063,7 +2063,57 @@ function M:EnsureGuildLine(tip, unit, player)
     return true
 end
 
---[[ **What the unit is targeting**, as the last row: `Targeting: Name`, and a red
+-- Move one left row to another place, the rows between stepping over to make
+-- room. Text and colour travel together, as they do for the guild line.
+local function moveLine(tip, from, to)
+    local function read(i)
+        local line = tooltipLine(tip, "Left", i)
+        if not line then return nil end
+        local r, g, b = line:GetTextColor()
+        return { line:GetText(), r or 1, g or 1, b or 1 }
+    end
+    local function write(i, row)
+        local line = tooltipLine(tip, "Left", i)
+        if not line or not row then return end
+        line:SetText(row[1])
+        line:SetTextColor(row[2], row[3], row[4])
+    end
+
+    local moving = read(from)
+    local step = from < to and 1 or -1
+    for i = from, to - step, step do write(i, read(i + step)) end
+    write(to, moving)
+end
+
+-- Where the target row belongs: directly under PvP. On an unflagged unit, above
+-- the server's "Active Challenges" block and the gap before it; else last.
+local function targetPlace(tip, at)
+    local count = tip:NumLines() or 0
+    local function shown(i)
+        local line = tooltipLine(tip, "Left", i)
+        return line and plain(line:GetText()) or ""
+    end
+
+    local pvp = PVP_ENABLED or PVP or "PvP"
+    for i = 2, count do
+        if shown(i) == pvp then return at < i and i or i + 1 end
+    end
+    for i = 2, count do
+        if string.find(shown(i), "^Active Challenges") then
+            local place = i
+            while place > 2 do
+                local above = place - 1
+                if above == at then above = above - 1 end
+                if string.find(shown(above), "%S") then break end
+                place = above
+            end
+            return at < place and place - 1 or place
+        end
+    end
+    return count
+end
+
+--[[ **What the unit is targeting**, under PvP: `Targeting: Name`, and a red
      `YOU` when it is you. Found again by its prefix on every pass, because the
      decoration is re-applied while the tooltip stays up and must not add a row
      each time; with no target the row is blanked rather than removed. ]]--
@@ -2093,22 +2143,30 @@ function M:EnsureTargetLine(tip, unit)
         end
     end
 
-    local found
+    local at
     for i = 2, (tip:NumLines() or 0) do
         local line = tooltipLine(tip, "Left", i)
         local shown = line and plain(line:GetText())
-        if shown and string.find(shown, "^Targeting:") then found = line break end
+        if shown and string.find(shown, "^Targeting:") then at = i break end
     end
 
-    if not found then
+    local added = false
+    if not at then
         if not text then return false end
         tip:AddLine(text, 1, 1, 1)
-        tip:Show()
-        return true
+        at = tip:NumLines()
+        added = true
     end
 
-    found:SetText(text or " ")
-    found:SetTextColor(1, 1, 1)
+    local line = tooltipLine(tip, "Left", at)
+    if not line then return false end
+    line:SetText(text or " ")
+    line:SetTextColor(1, 1, 1)
+
+    -- With nobody targeted the blank row goes to the bottom, not under PvP.
+    local place = text and targetPlace(tip, at) or tip:NumLines()
+    if place ~= at then moveLine(tip, at, place) end
+    if added or place ~= at then tip:Show() end
     return true
 end
 

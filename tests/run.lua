@@ -34800,6 +34800,59 @@ do
     eq(late.lateRefreshes, 1, "and only once")
 end
 
+-- The target row sits under PvP, above whatever the server appends.
+do
+    local module = OB.GetModule and OB:GetModule("tooltip") or OB.modules.tooltip
+    local n, rows = 0, {}
+    local function fake(i)
+        local line = { text = "", r = 1, g = 1, b = 1 }
+        function line:GetText() return self.text end
+        function line:SetText(t) self.text = t end
+        function line:GetTextColor() return self.r, self.g, self.b end
+        function line:SetTextColor(r, g, b) self.r, self.g, self.b = r, g, b end
+        _G["EqTargetTipTextLeft" .. i] = line
+        rows[i] = line
+    end
+    for i = 1, 12 do fake(i) end
+    local tip = {}
+    function tip:GetName() return "EqTargetTip" end
+    function tip:NumLines() return n end
+    function tip:AddLine(t) n = n + 1 rows[n].text = t end
+    function tip:Show() end
+    local function fill(list)
+        n = table.getn(list)
+        for i = 1, 12 do rows[i].text = list[i] or "" rows[i].r, rows[i].g, rows[i].b = 1, 1, 1 end
+    end
+    local function order()
+        local out = {}
+        for i = 1, n do out[i] = rows[i].text end
+        return table.concat(out, "/")
+    end
+    local wasExists, wasName, wasIs, wasPlayer = UnitExists, UnitName, UnitIsUnit, UnitIsPlayer
+    local there = true
+    UnitExists = function() return there end
+    UnitName = function() return "Wabang" end
+    UnitIsUnit = function() return false end
+    UnitIsPlayer = function() return false end
+    fill({ "Kijo", "Level 15", "PvP", " ", "Active Challenges:", "War Mode" })
+    rows[5].g = 0.8
+    module:EnsureTargetLine(tip, "mouseover")
+    eq(order(), "Kijo/Level 15/PvP/Targeting: |cffffffffWabang|r/ /Active Challenges:/War Mode",
+            "targeting sits under PvP")
+    eq(rows[6].g, 0.8, "the moved rows keep their colour")
+    module:EnsureTargetLine(tip, "mouseover")
+    eq(n, 7, "and a second pass adds nothing")
+    fill({ "Kijo", "Level 15", " ", "Active Challenges:", "War Mode" })
+    module:EnsureTargetLine(tip, "mouseover")
+    eq(order(), "Kijo/Level 15/Targeting: |cffffffffWabang|r/ /Active Challenges:/War Mode",
+            "unflagged, it sits above the challenges")
+    fill({ "Kijo", "PvP", "Targeting: |cffffffffWabang|r", "War Mode" })
+    there = false
+    module:EnsureTargetLine(tip, "mouseover")
+    eq(order(), "Kijo/PvP/War Mode/ ", "with no target the blank row drops to the bottom")
+    UnitExists, UnitName, UnitIsUnit, UnitIsPlayer = wasExists, wasName, wasIs, wasPlayer
+end
+
 print(string.format("%d passed, %d failed", passed, failed))
 
 
