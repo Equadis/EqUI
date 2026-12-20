@@ -1846,6 +1846,12 @@ function M:StyleArt()
         if frame and frame.EnableMouse then frame:EnableMouse(not barGone) end
     end
 
+    --[[ The stance and stealth bar's backing frame is HIGH and the buttons here
+         are LOW, so it took the clicks meant for every button under it. Its own
+         buttons are children and keep their mouse. ]]--
+    local bonus = getglobal("BonusActionBarFrame")
+    if bonus and bonus.EnableMouse then bonus:EnableMouse(false) end
+
     return true
 end
 
@@ -2958,7 +2964,8 @@ local RESTORE_ART = {
     "ShapeshiftBarLeft", "ShapeshiftBarMiddle", "ShapeshiftBarRight",
 }
 
-local RESTORE_ART_FRAMES = { "MainMenuBar", "MainMenuBarArtFrame", "PetActionBarFrame" }
+local RESTORE_ART_FRAMES = { "MainMenuBar", "MainMenuBarArtFrame", "PetActionBarFrame",
+    "BonusActionBarFrame" }
 
 local function capturePoints(frame)
     local points = {}
