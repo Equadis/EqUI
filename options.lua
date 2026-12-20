@@ -1165,7 +1165,6 @@ local function fault(label, err)
     table.insert(OB.panelFaults, { label = label, err = tostring(err) })
 
     Say("|cffff5511settings panel:|r " .. label .. " failed -- " .. tostring(err))
-    Say("the rest of the panel still works. |cff69ccf0/eq selftest|r lists this again.")
 end
 
 --[[ Everything about a row that can throw, in one place.
@@ -2931,7 +2930,6 @@ local function buildModulesPage(page)
         holder.alwaysShow = true
     end
 end
-
 
 
 --[==[ **Home: the two modes, and three facts.**

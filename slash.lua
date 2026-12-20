@@ -32,7 +32,7 @@ local function p(msg) OB.Raw(msg) end
 
 --[[ Sub-commands a later file adds, keyed by the word that invokes them:
 
-       OB.commands.selftest = { help = "...", Run = function(args) ... end }
+       OB.commands.example = { help = "...", Run = function(args) ... end }
 
      The dispatcher below is an if-chain fixed at load time, and TOC order means
      anything that wants a command of its own loads after it. Rather than reach
@@ -116,8 +116,6 @@ local function showHelp()
     p("  " .. BLUE .. "/eq test" .. WHITE .. " - start or stop the preview")
     p("  " .. BLUE .. "/eq restack" .. WHITE
             .. " - re-stack the occupied bars top to bottom")
-    p("  " .. BLUE .. "/eq windows" .. WHITE
-            .. " - where each meter window is stored and drawn")
     p("  " .. BLUE .. "/eq profile use|new|copy|delete <name>" .. WHITE)
     p("  " .. BLUE .. "/eq setup" .. WHITE
             .. " - the first-run walkthrough, again")
@@ -127,24 +125,8 @@ local function showHelp()
             .. " - paste somebody else's")
     p("  " .. BLUE .. "/eq reset" .. WHITE .. " / " .. BLUE .. "reset all" .. WHITE
             .. " - this profile, or every profile")
-    p("  " .. BLUE .. "/eq doctor" .. WHITE
-            .. " - version, and which modules actually loaded")
-    p("  " .. BLUE .. "/eq caps" .. WHITE
-            .. " - which client extensions the addon can see, re-probed now")
-    p("  " .. BLUE .. "/eq framedebug" .. WHITE
-            .. " -- what the unit frames are actually wearing")
-    p("  " .. BLUE .. "/eq castdebug" .. WHITE
-            .. " -- why each nameplate is or is not showing a cast")
-    p("  " .. BLUE .. "/eq statdebug" .. WHITE
-            .. " -- which character sheet stats this client can answer")
-    p("  " .. BLUE .. "/eq debuffdebug" .. WHITE
-            .. " -- why a debuff on your target has no timer under it")
-    p("  " .. BLUE .. "/eq perf" .. WHITE
-            .. " - start measuring; type it again for the report")
-    p("  " .. BLUE .. "/eq perf time|deep" .. WHITE
-            .. " - sort by time, or measure inside the hot functions")
-    p("  " .. BLUE .. "/eq frames" .. WHITE
-            .. " - what the unit frames and their borders actually measure")
+    p("  " .. BLUE .. "/eq frames move|reset" .. WHITE
+            .. " - drag the unit frames, or put them back")
     p("  " .. BLUE .. "/eq cmd" .. WHITE
             .. " - chat commands you can bind to anything in Key Bindings")
 
@@ -575,70 +557,6 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
         return
     end
 
-    --[[ The weapon enchant mapping, which has been guessed wrong twice. See
-         `DebugEnchants`. ]]--
-    if cmd == "enchantdebug" then
-        local buffs = OB.modules and OB.modules.buffframes
-        if buffs then buffs:DebugEnchants() else Say("buff frames not loaded.") end
-        return
-    end
-
-    --[[ The green square behind the party markers and not the raid ones,
-         which nothing in the module can account for. See `DebugIcons`. ]]--
-    --[==[ **Which client extensions the addon can see, asked again right now.**
-
-         Home shows the same four names, but from answers cached when the addon
-         first asked -- and that was the trap. An extension injected after
-         that first question stays "missing" for the whole session: the DLL
-         loader says yes, the extension answers commands, and only the addon
-         says no. Nothing re-asked, because `OB.RecheckCapabilities` existed
-         for exactly this and nothing called it.
-
-         So the cache is forgotten first, and what is printed is the truth as
-         of this second. Each verdict carries the probes behind it, because
-         "UnitXP: missing" is a conclusion and "UnitXP: unitxp=no" is a lead --
-         it names the one question that failed, which is where to look next. ]==]
-    if cmd == "caps" then
-        OB.RecheckCapabilities()
-        Say("client extensions, re-probed:")
-
-        for i = 1, table.getn(OB.enhancements or {}) do
-            local entry = OB.enhancements[i]
-            local active = OB.EnhancementActive(entry.key)
-
-            local probes = {}
-            for c = 1, table.getn(entry.caps) do
-                local cap = entry.caps[c]
-                probes[c] = cap .. (OB.Can(cap) and "=yes" or "=no")
-            end
-
-            p("  " .. (active and GREEN or "|cffff5511") .. entry.name .. "|r  "
-                    .. (active and "active" or "missing") .. "   "
-                    .. GREY .. table.concat(probes, "  ") .. "|r")
-
-            if not active and OB.enhancementLoss and OB.enhancementLoss[entry.key] then
-                p("      " .. GREY .. OB.enhancementLoss[entry.key] .. "|r")
-            end
-        end
-        return
-    end
-
-    --[[ Which stat calls this client actually has, which is what settles
-         whether crit and hit can be drawn at all. See `DebugStats`. ]]--
-    if cmd == "statdebug" then
-        local sheet = OB.modules and OB.modules.characterpanel
-        if sheet then sheet:DebugStats() else Say("the character panel is not loaded.") end
-        return
-    end
-
-    --[[ Which link in the chain is missing when a debuff has no number under
-         it. See `OB.DebuffChainDebug`. ]]--
-    if cmd == "debuffdebug" then
-        if OB.DebuffChainDebug then OB.DebuffChainDebug()
-        else Say("the aura tracker is not loaded.") end
-        return
-    end
-
     if cmd == "setup" then OB.ShowSetup() return end
 
     if cmd == "help" then showHelp() return end
@@ -704,70 +622,10 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
             return
         end
 
-        if type(frames.ReportGeometry) ~= "function" then
-            Say("the unit frames module is not loaded.")
-            return
-        end
-
-        frames:ReportGeometry()
+        Say("'/eq frames move' to drag them, '/eq frames reset' to put them back.")
         return
     end
 
-    --[==[ **Everything that would take a click where the mouse is.**
-
-         `/eq mouse` with the pointer resting on a button that will not click:
-         every visible frame that takes the mouse and covers the pointer, top
-         first, with its strata and level. The one in front is the one eating
-         the click. ]==]
-    if cmd == "mouse" then
-        if type(EnumerateFrames) ~= "function" or type(GetCursorPosition) ~= "function" then
-            Say("this client cannot list frames.")
-            return
-        end
-
-        local x, y = GetCursorPosition()
-        local order = { WORLD = 0, BACKGROUND = 1, LOW = 2, MEDIUM = 3, HIGH = 4,
-                        DIALOG = 5, FULLSCREEN = 6, FULLSCREEN_DIALOG = 7, TOOLTIP = 8 }
-        local found = {}
-        local frame = EnumerateFrames()
-
-        while frame do
-            if frame.IsVisible and frame:IsVisible() and frame.IsMouseEnabled
-                    and frame:IsMouseEnabled() and frame.GetLeft and frame:GetLeft() then
-                local scale = frame:GetEffectiveScale()
-                local cx, cy = x / scale, y / scale
-                if cx >= frame:GetLeft() and cx <= frame:GetRight()
-                        and cy >= frame:GetBottom() and cy <= frame:GetTop() then
-                    local name = frame:GetName()
-                    if not name then
-                        local parent = frame:GetParent()
-                        name = "(" .. tostring(parent and parent:GetName()) .. " child)"
-                    end
-                    table.insert(found, {
-                        name = name,
-                        strata = frame:GetFrameStrata(),
-                        level = frame:GetFrameLevel(),
-                        w = math.floor(frame:GetWidth() * scale + 0.5),
-                        h = math.floor(frame:GetHeight() * scale + 0.5),
-                    })
-                end
-            end
-            frame = EnumerateFrames(frame)
-        end
-
-        table.sort(found, function(a, b)
-            local sa, sb = order[a.strata] or 0, order[b.strata] or 0
-            if sa ~= sb then return sa > sb end
-            return a.level > b.level
-        end)
-
-        Say(table.getn(found) .. " frames take a click here, front first:")
-        for i = 1, math.min(table.getn(found), 8) do
-            local f = found[i]
-            Say(i .. ". " .. f.name .. "  " .. f.strata .. " " .. f.level .. "  " .. f.w .. "x" .. f.h)
-        end
-        return
-    end
 
     --[[ What each bar was asked for, what shape that works out to, and where
          the buttons actually went -- which is three different things that a
@@ -791,69 +649,9 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
             return
         end
 
-        if type(bars.ReportBars) ~= "function" then
-            Say("the action bars module is not loaded.")
-            return
-        end
-
-        bars:ReportBars()
+        Say("'/eq bars move' to drag them, '/eq bars reset' to put them back.")
         return
     end
-
-    if cmd == "windows" then OB.PrintWindowReport() return end
-
-    --[[ **Where the time and the garbage go**, which is the question three
-         rounds of dungeon-lag fixes were answered by guessing at. The game's
-         own profiler names the frame script; this names the function.
-
-         `perf` rather than `profile`, which this addon has meant "settings
-         profile" since long before there was anything to measure. ]]--
-    if cmd == "perf" then
-        --[[ Guarded like every other optional call in this addon, and for a
-             reason that bit immediately: **1.12 does not reliably pick up a
-             file newly added to the TOC on `/reload`.** The command existed and
-             the file behind it did not, so typing it threw rather than saying
-             so.
-
-             A missing function is a restart away from working, which is worth
-             saying out loud. It is not worth an error. ]]--
-        if type(OB.ToggleProfile) ~= "function" then
-            Say("the profiler is not loaded. Adding a file needs a full restart "
-                    .. "-- log out to the desktop rather than reloading.")
-            return
-        end
-
-        OB.ToggleProfile(string.lower(args or ""))
-        return
-    end
-
-    --[==[ **The one question a screenshot has never answered.** See
-         `DebugFrameLayout`: this alignment has been diagnosed from pictures four
-         times and been wrong four times, and what is missing is never the
-         reasoning, it is the state. ]==]
-    --[==[ **The same question as `minimapdebug`, asked with pictures.**
-
-         That command prints both candidate distances and has now been read four
-         times without settling anything, because the numbers are consistent with
-         either reading. This draws both instead: the class marker where the rule
-         in use puts it, a grey dot where the other rule puts it, and the
-         client's own coloured dot underneath as the truth. ]==]
-    --[==[ **Which cell is which**, asked with colours because there is no call
-         that says. See `M:ToggleBlipProbe`. ]==]
-    --[==[ **Why a plate has no cast bar**, which has six answers that look the
-         same on screen. See `M:DebugCastBars`. ]==]
-    if cmd == "castdebug" then
-        local plates = OB.modules and OB.modules.nameplates
-
-        if not plates or type(plates.DebugCastBars) ~= "function" then
-            Say("the nameplate module is not loaded.")
-            return
-        end
-
-        plates:DebugCastBars()
-        return
-    end
-
 
     --[==[ **`coorddebug`, not `mapdebug`.** This shipped as a second
          `mapdebug` block, and the one three hundred lines above it answers that
@@ -890,62 +688,6 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
         end
 
         Say("'/eq buffs move' to drag them, '/eq buffs reset' to put them back.")
-        return
-    end
-
-    if cmd == "pvpdebug" then
-        local frames = OB.modules and OB.modules.unitframes
-
-        if not frames or type(frames.DebugPVP) ~= "function" then
-            Say("the unit frame module is not loaded.")
-            return
-        end
-
-        frames:DebugPVP()
-        return
-    end
-
-    --[==[ **Watching auras arrive, refresh, fade and be forgotten.**
-
-         With the unit each one is filed under, which on a SuperWoW client is a
-         GUID for a nameplate and a name for anything the combat log reported --
-         and the difference between those two is most of what goes wrong here. ]==]
-    if cmd == "auradebug" then
-        OB.auraDebug = not OB.auraDebug
-
-        Say("aura debug " .. (OB.auraDebug and "on" or "off") .. ".")
-
-        if OB.auraDebug then
-            OB.Raw("  applied / refreshed / faded / forgotten, and a plate "
-                    .. "changing unit.")
-            OB.Raw("  a GUID means the plate asked the client; a name means "
-                    .. "the combat log said so.")
-        end
-
-        return
-    end
-
-    if cmd == "comparedebug" then
-        local tip = OB.modules and OB.modules.tooltip
-
-        if not tip or type(tip.DebugCompare) ~= "function" then
-            Say("the tooltip module is not loaded.")
-            return
-        end
-
-        tip:DebugCompare()
-        return
-    end
-
-    if cmd == "framedebug" then
-        local frames = OB.modules and OB.modules.unitframes
-
-        if not frames or type(frames.DebugFrameLayout) ~= "function" then
-            Say("the unit frames module is not loaded.")
-            return
-        end
-
-        frames:DebugFrameLayout()
         return
     end
 
@@ -1094,159 +836,10 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
     --[[ Moving the bars is `/eq bars move` now, handled with the report above.
          It lived here as a second `if cmd == "bars"` and was unreachable. ]]--
 
-    --[[ **One command that says what actually loaded.**
-
-         A tab going missing has one cause -- the module file threw while
-         loading, so the client carried on with the next file and the
-         registration never ran -- and no way to see it from inside the game
-         except a line at login that is easy to miss.
-
-         This reports the version, every declared tab and whether its module is
-         there, so a bug report is one paste instead of a conversation. It reads
-         nothing but the registry, so it works when the thing being diagnosed is
-         a module that is not there. ]]--
-    if cmd == "doctor" then
-        Say(OB.addonName .. " " .. (OB.version or "?"))
-
-        --[[ **Who else is drawing the same frames**, reported on demand.
-
-             This is warned about once at login, and a line printed during a
-             loading screen is a line nobody reads. It belongs here too: doctor
-             is what somebody types when the interface looks wrong, and "two
-             addons own this frame" is the answer often enough to be worth
-             asking every time.
-
-             Two addons hooking one frame do not error. The loser stops changing
-             pixels, or wins some of them and not others, and the result reads as
-             a module that is broken rather than as a fight. ]]--
-        local clashes = OB.ConflictingAddOns()
-
-        for i = 1, table.getn(clashes) do
-            local entry = clashes[i]
-            Say("  |cffff5511" .. entry.addon .. "|r is also drawing "
-                    .. entry.label .. " -- turn it off in /addons and reload.")
-        end
-
-                --[[ **Which files actually loaded**, reported before anything else,
-             because it is the first question worth answering when a command
-             misbehaves and the hardest to answer from a symptom.
-
-             A file newly added to the TOC does not reliably load on `/reload`
-             on 1.12. The addon looks updated -- the version string is new,
-             because that file did load -- and one file is missing. There is no
-             way to tell from the outside, so it is reported from the inside. ]]--
-        if not OB.profilerLoaded then
-            Say("  profiler: |cffff5511did not load|r -- log out to the desktop "
-                    .. "and back in, not just reload.")
-        end
-
-        --[[ How far chat.lua got before it died, which the client will not say.
-             nil means it never compiled -- a syntax error, which on 1.12 means
-             something Lua 5.0 rejects and 5.1 accepts. ]]--
-        --[[ How far the chat files got, which the client will not say. Only
-             when something is wrong with them: a marker on a healthy boot is a
-             number nobody needs. ]]--
-        if not OB.modules.chat or table.getn((OB.modules.chat.options) or {}) == 0 then
-            Say("  chat load marker: |cffff5511"
-                    .. tostring(OB.chatLoad or "nothing -- chat.lua did not compile")
-                    .. "|r")
-        end
-
-        local missing = 0
-
-        for i = 1, table.getn(OB.featureTabs or {}) do
-            local entry = OB.featureTabs[i]
-            local ids = entry
-
-            if type(entry) ~= "table" then ids = { entry } end
-
-            for k = 1, table.getn(ids) do
-                local id = ids[k]
-
-                if OB.modules[id] then
-                    local rows = table.getn(OB.modules[id].options or {})
-
-                    --[[ **A finished module with no rows is not healthy**, and
-                         it reads as healthy: the tab appears, the module is
-                         registered, and the page is empty. It happens when the
-                         rows live in a second file that did not load -- which
-                         on this client is what a new TOC entry does until the
-                         game is fully restarted, because /reload does not pick
-                         up a file the client did not see at launch. ]]--
-                    if rows == 0 and not OB.modules[id].development then
-                        missing = missing + 1
-                        Say("  |cffff5511" .. id .. ": loaded but has NO "
-                                .. "ROWS|r -- restart the game rather than "
-                                .. "reloading")
-                    else
-                        Say("  " .. id .. ": loaded, " .. rows .. " rows")
-                    end
-                else
-                    missing = missing + 1
-                    Say("  |cffff5511" .. id .. ": DID NOT LOAD|r")
-                end
-            end
-        end
-
-        if missing > 0 then
-            Say("|cffff5511" .. missing .. " module"
-                    .. (missing == 1 and "" or "s") .. " missing|r -- look for a "
-                    .. "Lua error at login. Turn Blizzard's error display on "
-                    .. "with '/console scriptErrors 1' and reload.")
-        else
-            Say("every declared tab has its module.")
-        end
-
-        for i = 1, table.getn(OB.panelFaults or {}) do
-            Say("  |cffff5511panel|r " .. OB.panelFaults[i].label .. ": "
-                    .. OB.panelFaults[i].err)
-        end
-
-        return
-    end
-
     --[[ What the chat commands are. A fixed list now rather than one somebody
          edits, so this reports rather than manages. ]]--
     if cmd == "cmd" or cmd == "commands" then
         OB.PrintCommands()
-        return
-    end
-
-    --[[ **What is actually hanging off the minimap, by name.**
-
-         Every addon that wants a minimap button parents one to `Minimap` and
-         names it whatever it likes. There is no list to read and no convention
-         to rely on, so the only way to act on a particular one -- move the
-         group finder onto the micro menu, say -- is to ask the client what it
-         is called.
-
-         Printed rather than guessed at. Two rounds of this were lost today to
-         names assumed rather than read. ]]--
-    if cmd == "minimap" then
-        local map = getglobal("Minimap")
-
-        if not map or not map.GetChildren then
-            OB.Print("no minimap to look at.", "Map")
-            return
-        end
-
-        local kids = { map:GetChildren() }
-        local shown = 0
-
-        OB.Print("buttons on the minimap:", "Map")
-
-        for i = 1, table.getn(kids) do
-            local child = kids[i]
-            local name = child and child.GetName and child:GetName()
-
-            if name then
-                shown = shown + 1
-                OB.Raw(string.format("   %-34s %s", name,
-                        child.IsShown and child:IsShown() and "shown" or "hidden"))
-            end
-        end
-
-        if shown == 0 then OB.Raw("   nothing named") end
         return
     end
 
@@ -1277,7 +870,7 @@ SlashCmdList["EQUADISOMNIBARS"] = function(msg)
 
             Say("forgot which channels you had taken out of which window.")
         else
-            OB.modules.chat:PrintReport()
+            Say("'/eq chat find <word>' or '/eq chat forget'.")
         end
         return
     end

@@ -88,28 +88,6 @@ function OB.ContainerScale()
     return mine / screen
 end
 
---[[ **Where every meter window thinks it is, and where it actually is.**
-
-     Written because two rounds of reading the code did not find why two damage
-     windows come back from a reload stacked on each other, and a third round of
-     reading it would not either. What settles it is one line of output: the
-     stored coordinate beside the drawn one.
-
-     Both, because they answer different halves. If the *stored* values are
-     identical the loss happened before or during the save; if they differ but
-     the *drawn* ones match, something is moving the frame after it is placed.
-     Either way the next report is data instead of a screenshot.
-
-     Screen size and scale are printed too, since every clamp in this addon is a
-     function of them and none of it can be checked without knowing what they
-     were on the machine that saw the bug. ]]--
-function OB.PrintWindowReport()
-    SayWindows("screen " .. OB.Round(GetScreenWidth() or 0) .. "x"
-            .. OB.Round(GetScreenHeight() or 0)
-            .. "  scale " .. tostring(OB.profile and OB.profile.scale))
-
-end
-
 --[[ **Windows do not overlap.**
 
      Every meter window registers its rectangle here when it is placed, and a

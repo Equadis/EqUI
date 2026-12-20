@@ -1889,34 +1889,3 @@ function OB.WarnConflicts()
     return true
 end
 
---[[ **The profiler's entry points, defined here so they are never nil.**
-
-     `profiler.lua` overwrites every one of these when it loads. If it does not
-     load, these stay and say so.
-
-     This exists because guarding the call site was not enough. `/eq perf`
-     shipped calling `OB.ToggleProfile` on a build where the file defining it
-     was newly added to the TOC, and **1.12 does not reliably pick up a newly
-     added file on `/reload`** -- so the command existed, the function did not,
-     and typing it threw. Guarding that one call fixed that one call and left
-     the shape of the bug in place: any later command pointing at a file that
-     did not load fails the same way.
-
-     A name the dispatcher calls should exist from the moment the addon is
-     loaded, whatever else did or did not happen after. Load order is then a
-     thing that changes the message, not a thing that throws. ]]--
-local function ProfilerMissing()
-    OB.Print("the profiler did not load. If this addon was just updated, log "
-            .. "out to the desktop and back in -- adding a file needs a full "
-            .. "restart, and reloading is not enough.", "Profile")
-    return false
-end
-
-OB.StartProfile = ProfilerMissing
-OB.StopProfile = ProfilerMissing
-OB.ReportProfile = ProfilerMissing
-OB.ToggleProfile = ProfilerMissing
-
---[[ Set by profiler.lua on load. `/eq doctor` reports it, because "did the file
-     load" is the first question worth answering when a command misbehaves. ]]--
-OB.profilerLoaded = false

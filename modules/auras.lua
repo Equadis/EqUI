@@ -318,29 +318,6 @@ end
      Printed rather than stored. A ring buffer would need a reader, and the
      question this answers -- *did that refresh land, and on which mob* -- is
      asked while looking at the screen it happened on. ]==]
-OB.auraDebug = false
-
-function OB.AuraDebug(what, unit, spell, note)
-    if not OB.auraDebug then return false end
-
-    local line = "|cffffd86b" .. tostring(what) .. "|r "
-            .. tostring(unit) .. " :: " .. tostring(spell)
-
-    local at = OB.auras[unit] and OB.auras[unit][spell]
-
-    if at then
-        local left = OB.AuraTimeLeft(unit, spell)
-        line = line .. "  applied " .. string.format("%.1f", at)
-                .. "  ends " .. (left and string.format("%.1f", GetTime() + left)
-                        or "unknown")
-                .. "  left " .. (left and string.format("%.1fs", left) or "--")
-    end
-
-    if note then line = line .. "   (" .. tostring(note) .. ")" end
-
-    OB.Raw(line)
-    return true
-end
 
 function OB.AddAura(unit, spell, texture, stacks)
     if not unit or not spell then return false end
@@ -424,9 +401,6 @@ function OB.AddAura(unit, spell, texture, stacks)
         setStacks(unit, spell, 1)
     end
 
-    OB.AuraDebug(already and "refreshed" or "applied", unit, spell,
-            already and ("was due at " .. string.format("%.1f",
-                    already + (OB.AuraDuration(unit, spell) or 0))) or nil)
 
     --[[ Worked out now rather than when somebody asks, because by then the
          combo points that decided it have been spent again on something
@@ -455,98 +429,6 @@ function OB.AddAura(unit, spell, texture, stacks)
     if texture and OB.auraIcons then OB.auraIcons[spell] = texture end
 
     return true
-end
-
---[==[ **An aura noticed on a unit, rather than one seen to land.**
-
-     `AddAura` stamps the current time, which is right for a combat log line --
-     that line *is* the moment it landed. It is wrong for a scan: the debuff
-     scanner walks the target's auras every second, and stamping each time
-     restarts the clock on every pass, so a timer built on it never counts down.
-
-     Reported as debuff timers missing on nameplates and on the target frame.
-     Both read the same store, and both were reading a number that had just been
-     set to now.
-
-     So a scan *notes* rather than adds: the first sighting starts the clock and
-     every one after it changes nothing. The clock is then honest about what it
-     knows -- when this addon first saw the aura -- which is not always when it
-     landed, and is the best any 1.12 client can do for somebody else's
-     debuff. ]==]
---[==[ **Why a debuff has no number under it, link by link.**
-
-     A timer needs four things and any one of them missing looks identical from
-     outside -- an icon with nothing under it:
-
-       the debuff has to be readable at all (`UnitDebuff`),
-       its *name* has to be readable (the tooltip scan),
-       the aura store has to have a first-seen time for it, and
-       the shipped duration table has to know how long that spell lasts.
-
-     Reported twice as "debuffs are missing timers", once on nameplates and once
-     on the target frame -- which are two readers of the same four facts. This
-     prints all four for whatever is targeted. ]==]
-function OB.DebuffChainDebug()
-    local unit = "target"
-
-    if type(UnitExists) ~= "function" or not UnitExists(unit) then
-        return OB.Print("target something first.", "Auras")
-    end
-
-    local who = UnitName(unit)
-    OB.Print("debuffs on " .. tostring(who) .. ":", "Auras")
-
-    local tip = OB.ScanTooltip and OB.ScanTooltip()
-    local any = false
-
-    for i = 1, 16 do
-        local texture = UnitDebuff(unit, i)
-        if not texture then break end
-
-        any = true
-        local spell
-
-        if tip and type(tip.SetUnitDebuff) == "function" then
-            tip:ClearLines()
-            if pcall(tip.SetUnitDebuff, tip, unit, i) then spell = OB.ScanLine(1) end
-        end
-
-        if spell == "" then spell = nil end
-
-        --[==[ **Which source named it**, because "(no name)" on its own does not
-             say whether the tooltip is answering nothing on this client or the
-             spell is simply one nothing has ever logged. The first is a fault
-             and the second is ordinary. ]==]
-        local named = spell and "tooltip" or nil
-        local plates = OB.modules and OB.modules.nameplates
-
-        if not spell and plates and plates.NameByIcon then
-            spell = plates:NameByIcon(who, texture)
-            if spell then named = "its icon -- THE TOOLTIP SCAN ANSWERED NOTHING" end
-        end
-
-        local seen = spell and OB.auras and OB.auras[who] and OB.auras[who][spell]
-        local ranks = spell and OB.debuffDurations and OB.debuffDurations[spell]
-        local left = spell and OB.AuraTimeText(who, spell)
-
-        OB.Raw("  " .. i .. ": " .. tostring(spell or "(no name)")
-                .. " | named by: " .. tostring(named or "nothing")
-                .. " | first seen: " .. (seen and OB.Round(GetTime() - seen) .. "s ago" or "never")
-                .. " | duration known: " .. (ranks and "yes" or "no")
-                .. " | shows: " .. tostring(left or "nothing"))
-    end
-
-    if not any then OB.Raw("  the target has no debuffs on it") end
-
-    --[[ And whether the two readers are switched on at all, which is the other
-         way to end up with icons and no numbers. ]]--
-    local plates = OB.modules and OB.modules.nameplates
-    local frames = OB.modules and OB.modules.unitframes
-
-    OB.Raw("  nameplate timers: "
-            .. tostring(plates and plates:Config().debuffTimers))
-    OB.Raw("  unit frame timers: "
-            .. tostring(frames and frames:Config().auraTimers))
 end
 
 function OB.NoteAura(unit, spell, texture, stacks)
@@ -595,7 +477,6 @@ function OB.NoteAura(unit, spell, texture, stacks)
                 OB.auras[unit][spell] = GetTime()
                 OB.auraSeen[unit][spell] = GetTime()
                 if OB.auraLengths[unit] then OB.auraLengths[unit][spell] = nil end
-                OB.AuraDebug("refreshed", unit, spell, "stack " .. before .. " -> " .. stacks)
                 return true
             end
         end
@@ -607,9 +488,6 @@ function OB.NoteAura(unit, spell, texture, stacks)
             OB.auras[unit][spell] = GetTime()
             OB.auraSeen[unit][spell] = GetTime()
 
-            if OB.AuraDebug then
-                OB.AuraDebug("refreshed", unit, spell, "seen past its end")
-            end
 
             return true
         end
@@ -628,7 +506,6 @@ function OB.RemoveAura(unit, spell)
 
     if OB.auraStacks[unit] then OB.auraStacks[unit][spell] = nil end
 
-    OB.AuraDebug("faded", unit, spell)
 
     OB.auras[unit][spell] = nil
     if OB.auraSeen[unit] then OB.auraSeen[unit][spell] = nil end
@@ -666,7 +543,6 @@ function OB.ForgetUnitAuras(unit)
     local had = (OB.auras[unit] or OB.auraSeen[unit] or OB.auraLengths[unit] or OB.auraStacks[unit])
             and true or false
 
-    if had then OB.AuraDebug("forgotten", unit, "(all)", "it died") end
 
     OB.auras[unit] = nil
     OB.auraSeen[unit] = nil

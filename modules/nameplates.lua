@@ -2299,14 +2299,6 @@ function M:PlateUnit(plate)
     local okExists, exists = pcall(UnitExists, token)
     if not okExists or not exists then return nil end
 
-    --[[ A plate taking on a different mob is the event worth seeing: these
-         frames are recycled, and "which unit is this plate" is the question
-         both of the reported bugs turned on. ]]--
-    if OB.auraDebug and plate.unitToken ~= token then
-        OB.Raw("|cffffd86bplate|r " .. tostring(plate.identityName)
-                .. " :: " .. tostring(token)
-                .. (cached and "   (was " .. tostring(cached) .. ")" or ""))
-    end
 
     plate.unitToken = token
     return token
@@ -2870,83 +2862,6 @@ function M:CastTimeLeft(plate, spell, who)
          the second, and a plate with no token is the ordinary case here, not the
          exception. ]]--
     return ask(self:PlateUnit(plate)) or ask(who)
-end
-
---[==[ **Every reason a plate can end up with no cast bar, said out loud.**
-
-     There are six of them and they fail identically on screen: the setting, the
-     target-only setting, a plate with no name, a client that gives no cast
-     source at all, a name shared by two visible mobs -- which is suppressed
-     deliberately -- and simply nothing being cast.
-
-     `RefreshCast` walks those in order and returns early from each, so a plate
-     with no bar has taken one of six paths and looking at the screen cannot say
-     which. This says which, for every plate on screen at once, because the
-     interesting cases are the ones where one mob shows a cast and the mob beside
-     it does not. ]==]
-function M:DebugCastBars()
-    local say = function(text) OB.Raw("  " .. text) end
-    OB.Print("nameplate cast bars:", "Nameplates")
-
-    local cfg = self:Config()
-
-    say("module enabled: " .. tostring(OB.ModuleEnabled("nameplates"))
-            .. ", castbar: " .. tostring(cfg.castbar)
-            .. ", target only: " .. tostring(cfg.castTargetOnly))
-
-    say("spell name: " .. tostring(cfg.showCastName)
-            .. ", seconds left: " .. tostring(cfg.castTimer))
-
-    --[[ The library the name path reads. A cast filed under a name is what a
-         1.12 combat log can offer; a GUID is what a client extension adds. ]]--
-    local known = 0
-    for _ in pairs(OB.casting or {}) do known = known + 1 end
-    say("casts the library is holding: " .. known)
-
-    --[[ Keyed by the client's frame rather than numbered: the plates come and
-         go and the table is a set, not a list. ]]--
-    local seen = 0
-
-    for frame, plate in pairs(self.plates or {}) do
-        if plate and frame and frame.IsShown and frame:IsShown() then
-            seen = seen + 1
-
-            local who = plate.original and plate.original.name
-                    and plate.original.name:GetText()
-
-            local native, nativeFraction = self:NativeCastInfo(plate)
-            local unit = self:PlateUnit(plate)
-            local byUnit = unit and OB.CastInfo(unit) or nil
-            local byName = who and OB.CastInfo(who) or nil
-
-            local sharing = who and self.visibleNameCounts
-                    and (self.visibleNameCounts[who] or 0) or 0
-
-            say(tostring(who or "(no name)")
-                    .. (plate.istarget and " [target]" or ""))
-
-            say("   bar shown: " .. tostring(plate.cast and plate.cast:IsShown())
-                    .. ", fill: " .. tostring(plate.cast and plate.cast:GetValue())
-                    .. ", name shown: "
-                    .. tostring(plate.castName and plate.castName:IsShown()))
-
-            say("   from the plate's own child: " .. tostring(native)
-                    .. (nativeFraction and (" at "
-                            .. tostring(OB.Round(nativeFraction * 100)) .. "%") or ""))
-
-            say("   from a unit token (" .. tostring(unit or "none") .. "): "
-                    .. tostring(byUnit))
-
-            say("   from the name: " .. tostring(byName)
-                    .. (sharing > 1 and (" -- SUPPRESSED, " .. sharing
-                            .. " plates share this name") or ""))
-
-            local left = self:CastTimeLeft(plate, native or byUnit or byName, who)
-            say("   seconds left: " .. tostring(left and OB.Round(left) or "unknown"))
-        end
-    end
-
-    if seen == 0 then say("no nameplates are on screen") end
 end
 
 function M:RefreshCast(plate)

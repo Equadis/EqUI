@@ -58,7 +58,5 @@ modules\tooltip.lua
 options.lua
 setup.lua
 
-profiler.lua
 slash.lua
 
-selftest.lua
